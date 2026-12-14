@@ -304,7 +304,14 @@ h1 { font: 800 clamp(2rem, 3vw, 2.85rem)/1.06 var(--heading); letter-spacing: -.
 .relay-parcel-icon, .relay-controller-icon { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 8px; }
 .relay-parcel-icon { color: #a14c22; background: #fff0e4; }
 .relay-controller-icon { color: #236d67; background: #eef6f4; }
-.relay-delivery { grid-area: delivery; }
+.relay-mission { grid-area: delivery; display: grid; gap: 16px; min-width: 0; }
+.relay-activity a { display: inline-flex; align-items: center; gap: 5px; font-size: .75rem; font-weight: 620; text-decoration: none; color: var(--teal-dark); }
+.relay-activity a:hover { text-decoration: underline; }
+.relay-activity-body { padding: 14px 16px 16px; font-size: .8rem; overflow-wrap: anywhere; }
+.relay-activity ol { list-style: none; padding: 0; margin: 10px 0 0; }
+.relay-activity li { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 5px 0; font-size: .73rem; color: var(--muted); }
+.relay-activity li:first-child code { color: var(--teal-dark); font-weight: 670; }
+.relay-activity time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .relay-delivery-body { padding: 17px 16px 16px; }
 .relay-goal { margin-bottom: 17px; font: 790 clamp(1.18rem, 2vw, 1.45rem)/1.24 var(--heading); letter-spacing: -.039em; overflow-wrap: anywhere; }
 .relay-target-label { display: inline-block; margin-bottom: 6px; color: var(--muted); font-size: .75rem; font-weight: 650; }

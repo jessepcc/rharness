@@ -166,4 +166,34 @@ describe('parcel relay console', () => {
     await clickButton('Unblock Buffer shelf');
     expect(post).toHaveBeenLastCalledWith('/api/relay/pad', { station: 'buffer', blocked: false });
   });
+
+  it('shows remaining travel after an agent stops at the handoff', () => {
+    const partial: Run = {
+      id: 'to_pad', goal: 'Move to buffer', status: 'succeeded',
+      tasks: [task(route[0], 0, 'succeeded', 1)],
+    };
+    provide({ run_id: partial.id, route: [route[1]], parcel: { ...relay.parcel, at: 'buffer' } }, [partial]);
+    render(<App />);
+    expect(screen.queryByText('Completed route')).toBeNull();
+    expect(screen.getByText('Planned route')).toBeTruthy();
+    const legs = screen.getByRole('list', { name: 'Route legs' });
+    expect(legs.textContent).toContain('Courier east');
+    expect(legs.textContent).not.toContain('Loader five');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start delivery' }).disabled).toBe(false);
+  });
+
+  it('shows only observed MCP calls in reverse order with a link to the trace', () => {
+    const state = provide();
+    const { rerender } = render(<App />);
+    expect(screen.queryByRole('region', { name: 'MCP activity' })).toBeNull();
+    state.events = ['list_robots', 'get_world_state', 'dispatch_plan · job', 'started', 'wait_for_event · after 2'].map((message, seq) => ({
+      message, seq, at: '2026-02-01T12:13:14Z', kind: seq === 3 ? 'task' : 'tool',
+    }));
+    rerender(<App />);
+    const panel = within(screen.getByRole('region', { name: 'MCP activity' }));
+    expect(panel.getByText(state.agent.name)).toBeTruthy();
+    expect(panel.getByRole('link', { name: 'Full trace' }).getAttribute('href')).toBe('#events');
+    expect(panel.getAllByRole('listitem').map((item) => item.querySelector('code')?.textContent))
+      .toEqual(['wait_for_event', 'dispatch_plan', 'get_world_state', 'list_robots']);
+  });
 });

@@ -1,13 +1,23 @@
 """Thin MCP surface. Planning and interpreting images belong to the connected agent."""
 
+from typing import Literal
+
 from mcp.server.fastmcp import FastMCP, Image
 
 from .contracts import Plan, Task
 from .fleet import Fleet
 from .relay import RelayBackend
 
+Control = Literal["all", "goal", "plan"]
 
-def create_mcp(fleet: Fleet) -> FastMCP:
+
+def create_mcp(fleet: Fleet, *, control: Control = "all") -> FastMCP:
+    """Restrict relay dispatch and hide the planner's answer in independent plan mode."""
+    if control not in ("all", "goal", "plan"):
+        raise ValueError("Unknown MCP control mode")
+    if control != "all" and not isinstance(fleet.backend, RelayBackend):
+        raise ValueError("MCP control modes require the parcel relay")
+
     server = FastMCP(
         "rharness",
         stateless_http=True,
@@ -15,8 +25,16 @@ def create_mcp(fleet: Fleet) -> FastMCP:
         instructions="Discover skills before dispatch. Wait for events, then verify results.",
     )
 
+    def world() -> dict:
+        state = fleet.summary()
+        if control == "plan":
+            del state["relay"]["route"]
+        return state
+
+    tools = []
+
     def tool(fn):
-        fleet.tools.append(fn.__name__)
+        tools.append(fn.__name__)
         return server.tool()(fn)
 
     @tool
@@ -29,16 +47,14 @@ def create_mcp(fleet: Fleet) -> FastMCP:
     async def get_world_state() -> dict[str, object]:
         """Return a compact world snapshot, locks, current and recent tasks, and event cursor."""
         fleet.emit("tool", "get_world_state")
-        return fleet.summary()
+        return world()
 
-    @tool
     async def dispatch_plan(plan: Plan) -> dict[str, object]:
         """Validate and enqueue a complete task DAG atomically. Independent tasks run in parallel."""
         fleet.emit("tool", f"dispatch_plan · {plan.goal}")
         run = fleet.dispatch(plan)
         return {"run_id": run.id, "cursor": fleet.cursor, "status": run.status}
 
-    @tool
     async def dispatch_skill(
         robot: str, skill: str, params: dict, timeout_s: float = 60
     ) -> dict[str, object]:
@@ -47,6 +63,11 @@ def create_mcp(fleet: Fleet) -> FastMCP:
         task = Task(id="action", robot=robot, skill=skill, params=params, timeout_s=timeout_s)
         run = fleet.dispatch(Plan(goal=skill, tasks=[task]))
         return {"run_id": run.id, "task_id": task.id, "cursor": fleet.cursor}
+
+    if control != "goal":
+        tool(dispatch_plan)
+    if control == "all":
+        tool(dispatch_skill)
 
     @tool
     async def cancel_skill(run_id: str, task_id: str | None = None) -> dict[str, object]:
@@ -59,7 +80,7 @@ def create_mcp(fleet: Fleet) -> FastMCP:
         """Wait for a terminal result, environment change or fault. Progress will not wake you."""
         fleet.emit("tool", f"wait_for_event · after {after}")
         update = await fleet.wait_for_event(after, timeout_s)
-        return {**update, "world": fleet.summary()}
+        return {**update, "world": world()}
 
     @tool
     async def get_snapshot(robot: str, camera: str = "camera_3p") -> Image:
@@ -67,7 +88,7 @@ def create_mcp(fleet: Fleet) -> FastMCP:
         fleet.emit("tool", f"get_snapshot · {robot} / {camera}")
         return Image(data=fleet.snapshot(robot, camera), format="jpeg")
 
-    if isinstance(fleet.backend, RelayBackend):
+    if isinstance(fleet.backend, RelayBackend) and control != "plan":
         relay = fleet.backend
 
         @tool
@@ -77,4 +98,5 @@ def create_mcp(fleet: Fleet) -> FastMCP:
             run = await relay.deliver(destination)
             return {"run_id": run.id, "cursor": fleet.cursor, "status": run.status}
 
+    fleet.tools = tools
     return server

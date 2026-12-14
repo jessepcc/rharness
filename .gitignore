@@ -13,3 +13,7 @@ install/
 log/
 .env
 .DS_Store
+
+# Machine-local MCP clients
+.agents/mcp_config.json
+benchmark-results/

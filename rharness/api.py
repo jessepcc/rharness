@@ -15,7 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .contracts import Contract, Mode, Plan
 from .fleet import Fleet
-from .mcp_server import create_mcp
+from .mcp_server import Control, create_mcp
 from .relay import RelayBackend
 from .sim import ARM, SimBackend
 
@@ -52,8 +52,10 @@ def _same_origin(request: Request | WebSocket) -> bool:
     return origin is None or urlsplit(origin).netloc == request.headers.get("host")
 
 
-def create_app(fleet: Fleet, web_root: Path | None = None) -> FastAPI:
-    mcp = create_mcp(fleet)
+def create_app(
+    fleet: Fleet, web_root: Path | None = None, *, mcp_control: Control = "all"
+) -> FastAPI:
+    mcp = create_mcp(fleet, control=mcp_control)
     transport = mcp.streamable_http_app()
     controls = asyncio.Lock()
 
@@ -250,7 +252,10 @@ def create_app(fleet: Fleet, web_root: Path | None = None) -> FastAPI:
         return {"robot": robot}
 
     app.router.routes.extend(transport.routes)
-    web_root = web_root or Path(__file__).resolve().parents[1] / "web" / "dist"
+    if web_root is None:
+        package_web = Path(__file__).resolve().parent / "web" / "dist"
+        checkout_web = Path(__file__).resolve().parents[1] / "web" / "dist"
+        web_root = package_web if package_web.is_dir() else checkout_web
     if web_root.is_dir():
         app.mount("/", StaticFiles(directory=web_root, html=True))
     return app

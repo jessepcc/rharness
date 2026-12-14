@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   ArrowDown, ArrowRight, Camera, Check, ChevronDown, CircleAlert, Flag, Handshake, Lock, Maximize,
-  Package, Play, Radio, Route, Square, Unlock, VideoOff,
+  Package, Play, Radio, Route, Square, Terminal, Unlock, VideoOff,
 } from 'lucide-react';
 import { displayName } from './runtime';
 import type { RelayLeg, RelayState, Run, RuntimeState, Task } from './runtime';
@@ -21,7 +21,7 @@ function stationLabel(relay: RelayState, id: string) {
 }
 
 function currentLegs(relay: RelayState, run?: Run): RouteLeg[] {
-  if (run?.status !== 'running' && run?.status !== 'succeeded') return relay.route;
+  if (!run) return relay.route;
   return run.tasks.flatMap((task) => {
     const { source, target } = task.params ?? {};
     if (typeof source !== 'string' || typeof target !== 'string') return [];
@@ -136,7 +136,7 @@ function Delivery({ relay, run, disabled, editingDisabled, perform }: {
   perform: RelayProps['perform'];
 }) {
   const running = run?.status === 'running';
-  const displayedRun = running || run?.status === 'succeeded' ? run : undefined;
+  const displayedRun = running || (run?.status === 'succeeded' && relay.verified) ? run : undefined;
   const legs = currentLegs(relay, displayedRun);
   const destination = relay.stations.find((station) => station.id === relay.destination);
   const problem = !running && !relay.verified && (relay.problem || (!legs.length && 'No route to the selected destination.'));
@@ -207,6 +207,30 @@ function HandoffPads({ relay, disabled, perform }: Pick<RelayProps, 'relay' | 'd
   );
 }
 
+function AgentActivity({ state }: { state: RuntimeState }) {
+  const calls = state.events.filter((event) => event.kind === 'tool').slice(-4).reverse();
+  if (!calls.length) return null;
+
+  return (
+    <section className="panel relay-activity" aria-label="MCP activity">
+      <PanelTitle icon={<Terminal size={17} />} title="MCP activity">
+        <a href="#events">Full trace <ArrowRight size={13} /></a>
+      </PanelTitle>
+      <div className="relay-activity-body">
+        <strong>{state.agent.name}</strong>
+        <ol aria-label="Recent calls">
+          {calls.map((call) => (
+            <li key={call.seq}>
+              <code>{call.message.split(' · ')[0]}</code>
+              <time dateTime={call.at}>{new Date(call.at).toLocaleTimeString([], { hour12: false })}</time>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
+  );
+}
+
 export default function RelayDashboard({ state, relay, disabled, perform }: RelayProps) {
   const run = state.runs.find(({ id }) => id === relay.run_id);
   const active = run?.tasks.find((task) => task.status === 'running' || task.status === 'cancelling')?.robot;
@@ -215,7 +239,10 @@ export default function RelayDashboard({ state, relay, disabled, perform }: Rela
   return (
     <div className="relay-grid">
       <WorkcellCamera relay={relay} active={relay.parcel.held_by ?? active} />
-      <Delivery relay={relay} run={run} editingDisabled={editingDisabled} disabled={disabled} perform={perform} />
+      <div className="relay-mission">
+        <Delivery relay={relay} run={run} editingDisabled={editingDisabled} disabled={disabled} perform={perform} />
+        <AgentActivity state={state} />
+      </div>
       <HandoffPads relay={relay} disabled={editingDisabled} perform={perform} />
     </div>
   );
