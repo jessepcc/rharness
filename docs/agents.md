@@ -70,6 +70,8 @@ After dispatch, keep the run ID and pass the returned cursor to `wait_for_event(
 
 ## Run a matched comparison
 
+See the [Apple Silicon experiment](agent-comparison.md) for measured times, handoff choices and a per-run CSV from 72 matched sessions and 12 follow-up sessions.
+
 The [benchmark runner](../benchmarks/run.py) starts an isolated MuJoCo fleet and an MCP-only endpoint on a fresh loopback port for each session. It passes the client a temporary server named `relaylab`. It never calls dispatch on the agent's behalf. Your dashboard and existing project settings are separate. The clients run with their own accounts and may retain provider-side history. Review your account usage before a large batch.
 
 Run `make setup` first. For one real model call sequence, use the following command. Each run requires a fresh output location for that case to avoid overwriting evidence.
