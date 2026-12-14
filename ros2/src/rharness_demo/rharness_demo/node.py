@@ -57,7 +57,8 @@ class DemoNode(Node):
         self._info_pubs = {}
         self._camera_fov = {}
         self._servers = []
-        self._clock = self.create_publisher(Clock, "/clock", qos_profile_sensor_data)
+        # rclpy.Node owns _clock and supplies it to timers and action servers.
+        self._clock_pub = self.create_publisher(Clock, "/clock", qos_profile_sensor_data)
         self._environment = self.create_publisher(String, ENVIRONMENT_TOPIC, 10)
         self._tf = TransformBroadcaster(self)
         self._tf_static = StaticTransformBroadcaster(self)
@@ -166,7 +167,7 @@ class DemoNode(Node):
         elapsed = time.monotonic_ns() - self._started_ns
         seconds, nanoseconds = divmod(elapsed, 1_000_000_000)
         self._stamp = Time(sec=seconds, nanosec=nanoseconds)
-        self._clock.publish(Clock(clock=self._stamp))
+        self._clock_pub.publish(Clock(clock=self._stamp))
         transforms = []
         with self._lock:
             poses = self._poses.copy()

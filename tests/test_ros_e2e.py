@@ -17,6 +17,26 @@ async def _eventually(predicate, timeout_s=15):
             await asyncio.sleep(0.05)
 
 
+async def test_simulated_clock_publisher_preserves_the_ros_node_clock(monkeypatch):
+    rclpy = pytest.importorskip("rclpy")
+    demo = pytest.importorskip("rharness_demo.node")
+    from rclpy.clock import Clock
+
+    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    monkeypatch.setenv("ROS_DOMAIN_ID", "81")
+    rclpy.init()
+    try:
+        node = demo.DemoNode()
+        try:
+            assert isinstance(node.get_clock(), Clock)
+            node._publish_state()
+            assert node.get_clock().now().nanoseconds > 0
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
 async def test_ros_demo_contract_and_skills(monkeypatch):
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("rharness_interfaces.action")
@@ -30,7 +50,6 @@ async def test_ros_demo_contract_and_skills(monkeypatch):
 
     monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     monkeypatch.setenv("ROS_DOMAIN_ID", "81")
-    monkeypatch.setenv("MUJOCO_GL", "egl")
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
