@@ -29,7 +29,9 @@ make demo
 
 With a native Python 3.12 managed by uv, use `make check PYTHON="$(uv python find 3.12)"` instead. The first setup creates `.venv` and installs MuJoCo there. Make reuses this environment, so use a fresh checkout if your existing environment was created under Rosetta.
 
-Open [the dashboard](http://127.0.0.1:8000). The camera uses offscreen Apple CGL on the scene worker. Ordinary Python works here. MuJoCo's [passive window viewer](https://mujoco.readthedocs.io/en/stable/python.html#passive-viewer) has separate main-thread requirements. Avoid Linux EGL settings and GLFW in the macOS process. If another program preloads MuJoCo, set `MUJOCO_GL=cgl` before the first import. Press Control-C to stop the server, even with the camera open. Run `make demo` again for a new scene.
+Open [the dashboard](http://127.0.0.1:8000). The camera uses offscreen Apple CGL on the scene worker. Ordinary Python works here. MuJoCo's [passive window viewer](https://mujoco.readthedocs.io/en/stable/python.html#passive-viewer) has separate main-thread requirements. Avoid Linux EGL settings and GLFW in the macOS process. If another program preloads MuJoCo, set `MUJOCO_GL=cgl` before the first import. On a Mac without an accelerated CGL pixel format, such as a virtual CI runner, the harness reports the fallback and uses Apple’s software renderer. It runs the same MuJoCo camera at a lower frame rate.
+
+Press Control-C to stop the server, even with the camera open. Run `make demo` again for a new scene.
 
 ### See the robots change their plan
 

@@ -1,6 +1,7 @@
 import importlib
 import os
 import sys
+from contextlib import closing
 from itertools import zip_longest
 
 import pytest
@@ -95,10 +96,13 @@ def test_vacuum_rejects_unreachable_dirt_marker(scene):
 
 
 def test_named_cameras_render_and_report_optical_calibration(scene):
-    mujoco = importlib.import_module("mujoco")
-    np = importlib.import_module("numpy")
+    import mujoco
+    import numpy as np
+
+    from rharness.rendering import create_renderer
+
     images = []
-    with mujoco.Renderer(scene.model, height=320, width=512) as renderer:
+    with closing(create_renderer(scene.model, height=320, width=512)) as renderer:
         for robot in ("arm_01", "vacuum_01"):
             renderer.update_scene(scene.data, camera=robot)
             image = renderer.render().copy()

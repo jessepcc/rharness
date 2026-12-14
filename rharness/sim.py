@@ -98,20 +98,13 @@ class Simulation:
             os.environ.setdefault("MUJOCO_GL", "egl")
         elif sys.platform == "darwin":
             os.environ.setdefault("MUJOCO_GL", "cgl")
-        import mujoco
-
-        if sys.platform == "darwin":
-            from mujoco import cgl
-
-            # MuJoCo chooses its backend at import. GLFW uses AppKit on the main thread.
-            if getattr(mujoco, "GLContext", None) is not cgl.GLContext:
-                raise RuntimeError("The macOS scene worker requires MUJOCO_GL=cgl before import")
+        from .rendering import create_renderer
 
         scene = self._create_scene()
         # Renderer construction makes a new context current. Free the old GL objects
         # first, or their IDs can refer to the replacement's offscreen framebuffer.
         self._close_renderer()
-        self._renderer = mujoco.Renderer(scene.model, height=self.height, width=self.width)
+        self._renderer = create_renderer(scene.model, height=self.height, width=self.width)
         self._scene = scene
 
     def _close_renderer(self) -> None:

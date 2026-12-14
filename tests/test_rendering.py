@@ -9,12 +9,24 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from rharness import rendering
 from rharness.fleet import Fleet
 from rharness.relay import RelayBackend
 from rharness.sim import CAMERA
 
+macos = pytest.mark.skipif(sys.platform != "darwin", reason="CGL is specific to macOS")
 
-async def test_shuffling_restores_the_camera_image():
+
+@pytest.mark.parametrize("software", [False, pytest.param(True, marks=macos)])
+async def test_shuffling_restores_the_camera_image(monkeypatch, software):
+    if software:
+        from mujoco.cgl import cgl
+
+        def unavailable(*args, **kwargs):
+            raise cgl.CGLError("invalid pixel format")
+
+        monkeypatch.setattr(mujoco, "Renderer", unavailable)
+
     backend = RelayBackend(seed=7)
     fleet = Fleet(backend)
 
@@ -39,24 +51,25 @@ async def test_shuffling_restores_the_camera_image():
 
 async def test_renderer_lifetime_is_serial_on_the_scene_worker(monkeypatch):
     events = []
+    create_renderer = rendering.create_renderer
 
-    class TracedRenderer(mujoco.Renderer):
+    class TracedRenderer:
         def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self.opened = True
+            self.renderer = create_renderer(*args, **kwargs)
             events.append(("open", threading.current_thread()))
+
+        def update_scene(self, data, camera):
+            self.renderer.update_scene(data, camera)
 
         def render(self):
             events.append(("render", threading.current_thread()))
-            return super().render()
+            return self.renderer.render()
 
         def close(self):
-            if getattr(self, "opened", False):
-                events.append(("close", threading.current_thread()))
-                self.opened = False
-            super().close()
+            events.append(("close", threading.current_thread()))
+            self.renderer.close()
 
-    monkeypatch.setattr(mujoco, "Renderer", TracedRenderer)
+    monkeypatch.setattr(rendering, "create_renderer", TracedRenderer)
     backend = RelayBackend(seed=7)
     fleet = Fleet(backend)
     await fleet.start()
@@ -70,11 +83,23 @@ async def test_renderer_lifetime_is_serial_on_the_scene_worker(monkeypatch):
     assert worker is not threading.main_thread() and not worker.is_alive()
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="CGL is specific to macOS")
+@macos
 async def test_macos_rejects_a_preloaded_window_backend(monkeypatch):
     from mujoco import cgl, glfw
 
     assert mujoco.GLContext is cgl.GLContext
     monkeypatch.setattr(mujoco, "GLContext", glfw.GLContext)
     with pytest.raises(RuntimeError, match="MUJOCO_GL=cgl"):
+        await Fleet(RelayBackend(seed=7)).start()
+
+
+@macos
+async def test_macos_propagates_other_context_errors(monkeypatch):
+    from mujoco.cgl import cgl
+
+    def invalid(*args, **kwargs):
+        raise cgl.CGLError("invalid context")
+
+    monkeypatch.setattr(mujoco, "Renderer", invalid)
+    with pytest.raises(cgl.CGLError, match="invalid context"):
         await Fleet(RelayBackend(seed=7)).start()
