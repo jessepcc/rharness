@@ -1,0 +1,10 @@
+string skill_name
+string params_json
+float64 timeout_s
+---
+bool success
+string summary
+string image_uri
+---
+float32 progress
+string status

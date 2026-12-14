@@ -1,0 +1,248 @@
+import asyncio
+
+import pytest
+from pydantic import ValidationError
+
+from rharness.contracts import Plan, Result, Skill, StopUnconfirmed, Task
+from rharness.demo import DEMO
+from rharness.fleet import Fleet
+from rharness.sim import ARM, MANIFESTS, VACUUM
+
+
+class Controlled:
+    """Resolve robot futures explicitly so the tests never depend on a racing motion."""
+
+    def __init__(self):
+        self.calls = asyncio.Queue()
+        self.pending = {}
+
+    async def start(self, fleet):
+        self.fleet = fleet
+        for manifest in MANIFESTS.values():
+            fleet.register(manifest)
+
+    async def close(self):
+        pass
+
+    async def execute(self, robot, skill, params, timeout_s, feedback, cancel):
+        assert robot not in self.pending
+        finished = asyncio.get_running_loop().create_future()
+        self.pending[robot] = (finished, feedback, cancel)
+        self.calls.put_nowait((robot, params.get("room")))
+        try:
+            return await finished
+        finally:
+            del self.pending[robot]
+
+    async def started(self):
+        return await asyncio.wait_for(self.calls.get(), timeout=1)
+
+    async def complete(self, robot, success=True):
+        self.pending[robot][0].set_result(Result(success=success, summary="done"))
+        await asyncio.sleep(0)
+
+
+@pytest.fixture
+async def fleet():
+    f = Fleet(Controlled(), grace_s=0.1)
+    await f.start()
+    yield f
+    await f.close()
+
+
+def single(robot=ARM, room="desk", **kwargs):
+    spec = Task(
+        id="test",
+        robot=robot,
+        skill="sort_blocks" if robot == ARM else "vacuum_room",
+        params={} if robot == ARM else {"room": room},
+        **kwargs,
+    )
+    return Plan(goal="test", tasks=[spec])
+
+
+@pytest.mark.parametrize(
+    "deps",
+    [
+        [("x", ["x"])],
+        [("a", ["b"]), ("b", ["a"])],
+        [("a", ["absent"])],
+        [("a", []), ("a", [])],
+        [("a", []), ("b", ["a", "a"])],
+    ],
+)
+def test_reject_invalid_graph(deps):
+    with pytest.raises(ValidationError):
+        Plan(
+            goal="invalid",
+            tasks=[
+                Task(id=id, robot=ARM, skill="sort_blocks", depends_on=parents)
+                for id, parents in deps
+            ],
+        )
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"robot": "absent"},
+        {"skill": "fly"},
+        {"params": {"room": "garage"}},
+        {"params": {"room": "desk", "zones": []}},
+        {"params": {}},
+    ],
+)
+async def test_invalid_last_action_is_atomic(fleet, patch):
+    data = DEMO.model_dump()
+    data["tasks"][-1].update(patch)
+    with pytest.raises(ValueError):
+        fleet.dispatch(Plan.model_validate(data))
+    assert not fleet.runs and not fleet.resources()[0] and fleet.backend.calls.empty()
+
+
+def test_agent_cannot_inject_locks_or_unbounded_timeouts():
+    for fields in [
+        {"zones": []},
+        {"timeout_s": 0},
+        {"timeout_s": float("nan")},
+        {"timeout_s": float("inf")},
+    ]:
+        with pytest.raises(ValidationError):
+            Task(id="a", robot=ARM, skill="sort_blocks", **fields)
+    with pytest.raises(ValidationError):
+        Skill(
+            name="x",
+            description="x",
+            params_schema={"$ref": "https://example.com/schema"},
+            zones=[],
+        )
+
+
+async def test_demo_parallelism_handoff_and_snapshots(fleet):
+    b = fleet.backend
+    run = fleet.dispatch(DEMO)
+    assert {await b.started(), await b.started()} == {(ARM, None), (VACUUM, "living_room")}
+    assert fleet.resources()[1] == {"desk": ARM, "living_room": VACUUM}
+    fleet.frame(ARM, "camera_3p", b"before")
+    await b.complete(VACUUM)
+    assert b.calls.empty()
+    await b.complete(ARM)
+    assert await b.started() == (VACUUM, "desk")
+    fleet.frame(ARM, "camera_3p", b"after")
+    assert run.jobs["desk_cleared"].image == b"before"
+    assert fleet.resources()[1] == {"desk": VACUUM}
+    await b.complete(VACUUM)
+    assert run.status == "succeeded" and fleet.resources() == (set(), {})
+
+
+async def test_failure_blocks_only_descendants(fleet):
+    run = fleet.dispatch(DEMO)
+    await fleet.backend.started()
+    await fleet.backend.started()
+    await fleet.backend.complete(ARM, False)
+    assert run.jobs["desk_floor_clean"].status == "blocked"
+    assert run.jobs["living_room_clean"].status == "running"
+    await fleet.backend.complete(VACUUM)
+    assert run.status == "failed" and fleet.backend.calls.empty()
+
+
+async def test_cross_run_zone_gate_and_cancel_handshake(fleet):
+    b = fleet.backend
+    first = fleet.dispatch(single())
+    await b.started()
+    second = fleet.dispatch(single(VACUUM))
+    assert second.jobs["test"].status == "queued"
+    fleet.cancel(first.id)
+    assert b.pending[ARM][2].is_set()
+    assert first.jobs["test"].status == "cancelling"
+    assert fleet.resources()[1] == {"desk": ARM} and b.calls.empty()
+    await b.complete(ARM)
+    assert first.status == "cancelled"
+    assert await b.started() == (VACUUM, "desk")
+    await b.complete(VACUUM)
+
+
+async def test_same_robot_cannot_run_twice_even_in_different_zones(fleet):
+    fleet.dispatch(single(VACUUM, "living_room"))
+    run = fleet.dispatch(single(VACUUM))
+    assert run.jobs["test"].status == "queued"
+    fleet.cancel(run.id)
+    assert run.status == "cancelled"
+    await fleet.backend.started()
+    await fleet.backend.complete(VACUUM)
+    assert fleet.backend.calls.empty()
+
+
+async def test_progress_is_not_a_replan_event(fleet):
+    cursor = fleet.cursor
+    run = fleet.dispatch(single())
+    await fleet.backend.started()
+    feedback = fleet.backend.pending[ARM][1]
+    feedback(0.5, "grasp")
+    feedback(0.2, "delayed feedback")
+    assert run.jobs["test"].progress == 0.5
+    assert not (await fleet.wait_for_event(cursor, 0.01))["events"]
+    fleet.change("moved object")
+    event = await fleet.wait_for_event(cursor, 0.1)
+    assert [e["message"] for e in event["events"]] == ["moved object"]
+    waiter = asyncio.create_task(fleet.wait_for_event(event["cursor"], 0.4))
+    await fleet.backend.complete(ARM)
+    assert (await waiter)["events"][0]["kind"] == "task"
+
+
+async def test_lost_ack_latches_zone_and_isolates_conflicting_queue(fleet):
+    run = fleet.dispatch(single())
+    await fleet.backend.started()
+    other = fleet.dispatch(single(VACUUM))
+    fleet.backend.pending[ARM][0].set_exception(StopUnconfirmed("server disappeared"))
+    await asyncio.sleep(0)
+    assert run.status == other.status == "failed"
+    assert fleet.resources()[1] == {"desk": ARM}
+    with pytest.raises(ValueError, match="quarantined"):
+        fleet.dispatch(single(VACUUM))
+    fleet.dispatch(single(VACUUM, "living_room"))
+    assert await fleet.backend.started() == (VACUUM, "living_room")
+    await fleet.backend.complete(VACUUM)
+
+
+async def test_ignored_cancellation_hits_watchdog(fleet):
+    run = fleet.dispatch(single(timeout_s=0.03))
+    await fleet.backend.started()
+    await asyncio.wait_for(fleet.backend.pending[ARM][2].wait(), timeout=1)
+    assert run.jobs["test"].status == "cancelling"
+    async with asyncio.timeout(1):
+        while not fleet.quarantine:
+            await fleet.wait_for_update(fleet.revision)
+    assert run.jobs["test"].status == "timed_out"
+    assert fleet.resources()[1]["desk"] == ARM
+
+
+async def test_heartbeat_loss_stops_and_reconnect_does_not_restart(fleet):
+    run = fleet.dispatch(single())
+    await fleet.backend.started()
+    fleet.robots[ARM].last_seen -= 10
+    await asyncio.wait_for(fleet.backend.pending[ARM][2].wait(), timeout=1)
+    with pytest.raises(ValueError, match="unavailable"):
+        fleet.dispatch(single())
+    await fleet.backend.complete(ARM, False)
+    fleet.register(MANIFESTS[ARM])
+    assert run.status == "failed" and fleet.backend.calls.empty()
+    assert fleet.robots[ARM].online
+
+
+async def test_queued_skill_revalidated_on_manifest_change(fleet):
+    fleet.dispatch(single())
+    await fleet.backend.started()
+    queued = fleet.dispatch(single(VACUUM))
+    fleet.register(MANIFESTS[VACUUM].model_copy(update={"skills": []}))
+    assert queued.status == "failed"
+    await fleet.backend.complete(ARM)
+    assert fleet.backend.calls.empty()
+
+
+async def test_cancel_immediately_never_sends_goal(fleet):
+    run = fleet.dispatch(DEMO)
+    fleet.cancel(run.id)
+    await asyncio.sleep(0)
+    assert run.status == "cancelled"
+    assert not fleet.resources()[0] and fleet.backend.calls.empty()

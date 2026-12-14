@@ -1,0 +1,280 @@
+<mujoco model="robotics_lab">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.05" gravity="0 0 -9.81"/>
+  <statistic center="0.95 0.20 0.50" extent="4.6"/>
+  <visual>
+    <global offwidth="960" offheight="600"/>
+    <quality shadowsize="4096" offsamples="4"/>
+    <headlight ambient=".35 .36 .36" diffuse=".21 .21 .21" specular=".13 .13 .13"/>
+    <map shadowclip="5"/>
+    <rgba haze=".87 .88 .86 1"/>
+  </visual>
+  <default>
+    <geom contype="0" conaffinity="0"/>
+    <joint damping="1"/>
+  </default>
+  <asset>
+    <texture name="studio" type="skybox" builtin="gradient" rgb1=".78 .83 .85" rgb2=".52 .64 .66" width="64" height="256"/>
+    <texture name="planks" type="2d" builtin="checker" rgb1=".66 .61 .52" rgb2=".70 .65 .56" mark="edge" markrgb=".61 .55 .45" width="128" height="128"/>
+    <texture name="rug" type="2d" builtin="checker" rgb1=".48 .59 .55" rgb2=".51 .62 .58" width="128" height="128"/>
+    <texture name="desk_mat" type="2d" builtin="checker" rgb1=".57 .62 .65" rgb2=".60 .65 .68" width="128" height="128"/>
+    <material name="floor" texture="planks" texrepeat="1.15 4" texuniform="true" shininess=".07" specular=".08"/>
+    <material name="rug" texture="rug" texrepeat="20 20" texuniform="true" shininess=".03" specular=".04"/>
+    <material name="desk_mat" texture="desk_mat" texrepeat="20 20" texuniform="true" shininess=".03" specular=".04"/>
+    <material name="worktop" rgba=".73 .60 .43 1" shininess=".18" specular=".13"/>
+    <material name="edge" rgba=".43 .33 .23 1" shininess=".12" specular=".14"/>
+    <material name="steel" rgba=".20 .25 .26 1" shininess=".62" specular=".35"/>
+    <material name="powder" rgba=".25 .49 .41 1" shininess=".24" specular=".30"/>
+    <material name="sage" rgba=".40 .63 .52 1" shininess=".32" specular=".42"/>
+    <material name="hardware" rgba=".50 .55 .54 1" shininess=".75" specular=".76"/>
+    <material name="turquoise" rgba=".055 .43 .53 1" shininess=".30" specular=".49"/>
+    <material name="gold" rgba=".77 .39 .055 1" shininess=".31" specular=".47"/>
+    <material name="coral" rgba=".67 .17 .16 1" shininess=".33" specular=".46"/>
+    <material name="vac_top" rgba=".16 .21 .22 1" shininess=".52" specular=".55"/>
+    <material name="vac_trim" rgba=".40 .47 .46 1" shininess=".70" specular=".65"/>
+    <material name="sofa" rgba=".31 .43 .37 1" shininess=".04" specular=".07"/>
+    <material name="cushion" rgba=".37 .50 .42 1" shininess=".04" specular=".07"/>
+  </asset>
+  <worldbody>
+    <light name="key" pos="-2.7 -3.3 6.2" dir=".20 .39 -1" directional="true" diffuse=".58 .56 .53" specular=".28 .25 .23"/>
+    <light name="fill" pos="5.8 -1.5 4.7" dir="-.60 .24 -.77" directional="true" diffuse=".21 .23 .26" specular=".08 .09 .10" castshadow="false"/>
+    <geom type="plane" pos="0 0 -.021" size="12 12 1" rgba=".52 .55 .52 1"/>
+    <geom type="box" pos="1.10 .06 -.020" size="4.01 2.42 .020" material="floor"/>
+    <geom type="box" pos="1.10 2.47 1.48" size="4.01 .06 1.48" rgba=".77 .79 .75 1"/>
+    <geom type="box" pos="1.10 2.39 .063" size="4.01 .026 .063" rgba=".89 .90 .85 1"/>
+    <geom type="box" pos="1.10 -2.36 -.034" size="4.01 .022 .038" material="edge"/>
+    <geom type="box" pos="5.12 .075 -.033" size=".022 2.44 .038" material="edge"/>
+    <geom type="box" pos="-2.93 .075 -.033" size=".022 2.44 .038" material="edge"/>
+    <geom type="box" pos="-.20 2.38 1.10" size=".036 .028 1.10" rgba=".59 .63 .60 1"/>
+
+    <!-- The room cameras use orthonormal screen bases calculated from a look-at point. -->
+    <camera name="arm_01" pos="-1.14 -2.42 1.79" xyaxes=".996 .091 0 -.035 .383 .923" fovy="37"/>
+    <camera name="vacuum_01" pos="3.06 -3.62 3.20" xyaxes=".989 .148 0 -.092 .616 .782" fovy="43"/>
+
+    <!-- Workbench, supply trays and target registration sites -->
+    <body name="bench" pos="-1.37 0 0">
+      <geom type="box" pos="0 .055 .730" size="1.15 .61 .039" material="edge"/>
+      <geom type="box" pos="0 .055 .760" size="1.16 .62 .015" material="worktop"/>
+      <geom type="box" pos="0 -.520 .645" size="1.08 .030 .036" material="steel"/>
+      <geom type="box" pos="-.99 -.473 .33" size=".035 .035 .33" material="steel"/>
+      <geom type="box" pos=".99 -.473 .33" size=".035 .035 .33" material="steel"/>
+      <geom type="box" pos="-.99 .551 .33" size=".035 .035 .33" material="steel"/>
+      <geom type="box" pos=".99 .551 .33" size=".035 .035 .33" material="steel"/>
+      <geom type="box" pos="0 .55 .190" size="1.01 .028 .028" material="steel"/>
+      <geom type="box" pos="-.99 .04 .191" size=".028 .54 .028" material="steel"/>
+      <geom type="box" pos=".99 .04 .191" size=".028 .54 .028" material="steel"/>
+      <geom type="box" pos="-.590 -.123 .777" size=".382 .175 .003" rgba=".29 .33 .29 1"/>
+      <geom type="box" pos="-.590 -.123 .781" size=".366 .161 .001" rgba=".37 .41 .35 1"/>
+      <geom type="box" pos=".398 -.123 .777" size=".430 .175 .003" rgba=".29 .33 .29 1"/>
+      <geom type="box" pos=".398 -.123 .781" size=".413 .161 .001" rgba=".40 .42 .37 1"/>
+      <geom type="box" pos="-.590 -.256 .785" size=".325 .006 .003" rgba=".53 .62 .52 1"/>
+      <geom type="box" pos="-.590 .012 .785" size=".325 .006 .003" rgba=".53 .62 .52 1"/>
+      <geom type="box" pos=".398 -.256 .785" size=".378 .006 .003" rgba=".65 .67 .53 1"/>
+      <geom type="box" pos=".398 .012 .785" size=".378 .006 .003" rgba=".65 .67 .53 1"/>
+
+      <body name="cyan_bin" pos=".12 -.123 .781">
+        <geom type="box" pos="0 0 .002" size=".095 .095 .004" material="turquoise"/>
+        <geom type="box" pos="0 0 .007" size=".078 .078 .002" rgba=".49 .72 .72 1"/>
+        <geom type="box" pos="0 .086 .014" size=".089 .007 .012" material="turquoise"/>
+        <geom type="box" pos="0 -.086 .014" size=".089 .007 .012" material="turquoise"/>
+        <geom type="box" pos="-.086 0 .014" size=".007 .080 .012" material="turquoise"/>
+        <geom type="box" pos=".086 0 .014" size=".007 .080 .012" material="turquoise"/>
+        <site name="cyan_target" type="box" size=".078 .078 .005" pos="0 0 .009" rgba="0 0 0 0"/>
+      </body>
+      <body name="amber_bin" pos=".40 -.123 .781">
+        <geom type="box" pos="0 0 .002" size=".095 .095 .004" material="gold"/>
+        <geom type="box" pos="0 0 .007" size=".078 .078 .002" rgba=".87 .71 .44 1"/>
+        <geom type="box" pos="0 .086 .014" size=".089 .007 .012" material="gold"/>
+        <geom type="box" pos="0 -.086 .014" size=".089 .007 .012" material="gold"/>
+        <geom type="box" pos="-.086 0 .014" size=".007 .080 .012" material="gold"/>
+        <geom type="box" pos=".086 0 .014" size=".007 .080 .012" material="gold"/>
+        <site name="amber_target" type="box" size=".078 .078 .005" pos="0 0 .009" rgba="0 0 0 0"/>
+      </body>
+      <body name="red_bin" pos=".68 -.123 .781">
+        <geom type="box" pos="0 0 .002" size=".095 .095 .004" material="coral"/>
+        <geom type="box" pos="0 0 .007" size=".078 .078 .002" rgba=".82 .54 .48 1"/>
+        <geom type="box" pos="0 .086 .014" size=".089 .007 .012" material="coral"/>
+        <geom type="box" pos="0 -.086 .014" size=".089 .007 .012" material="coral"/>
+        <geom type="box" pos="-.086 0 .014" size=".007 .080 .012" material="coral"/>
+        <geom type="box" pos=".086 0 .014" size=".007 .080 .012" material="coral"/>
+        <site name="red_target" type="box" size=".078 .078 .005" pos="0 0 .009" rgba="0 0 0 0"/>
+      </body>
+      <geom type="box" pos="-.908 .432 .810" size=".127 .118 .041" rgba=".25 .33 .34 1"/>
+      <geom type="box" pos="-.908 .428 .851" size=".108 .095 .010" rgba=".37 .47 .46 1"/>
+      <geom type="box" pos="-.885 .412 .863" size=".063 .049 .003" rgba=".08 .15 .15 1"/>
+      <geom type="box" pos="-.895 .429 .867" size=".043 .003 .001" rgba=".32 .65 .49 1"/>
+      <geom type="box" pos="-.906 .416 .867" size=".032 .002 .001" rgba=".26 .49 .39 1"/>
+      <geom type="box" pos="-.898 .403 .867" size=".040 .002 .001" rgba=".26 .49 .39 1"/>
+      <geom type="cylinder" pos="-1.002 .410 .864" size=".019 .006" rgba=".72 .29 .20 1"/>
+      <geom type="cylinder" pos="-1.002 .465 .864" size=".014 .006" rgba=".75 .70 .49 1"/>
+    </body>
+    <body name="cyan_block" mocap="true" pos="-2.213 -.123 .835">
+      <geom name="cyan_block_geom" type="box" size=".050 .050 .050" material="turquoise"/>
+      <geom type="box" pos="0 0 .050" size=".036 .036 .001" rgba=".15 .55 .62 1"/>
+      <geom type="box" pos="0 0 .052" size=".013 .013 .001" rgba=".63 .80 .75 1"/>
+    </body>
+    <body name="amber_block" mocap="true" pos="-1.960 -.123 .835">
+      <geom name="amber_block_geom" type="box" size=".050 .050 .050" material="gold"/>
+      <geom type="box" pos="0 0 .050" size=".036 .036 .001" rgba=".88 .53 .15 1"/>
+      <geom type="box" pos="0 0 .052" size=".013 .013 .001" rgba=".95 .79 .51 1"/>
+    </body>
+    <body name="red_block" mocap="true" pos="-1.707 -.123 .835">
+      <geom name="red_block_geom" type="box" size=".050 .050 .050" material="coral"/>
+      <geom type="box" pos="0 0 .050" size=".036 .036 .001" rgba=".79 .34 .28 1"/>
+      <geom type="box" pos="0 0 .052" size=".013 .013 .001" rgba=".95 .68 .54 1"/>
+    </body>
+    <body name="arm_base" pos="-1.460 .480 .776">
+      <geom type="box" pos="0 0 .022" size=".186 .148 .022" material="steel"/>
+      <geom type="cylinder" pos="0 0 .051" size=".127 .018" material="hardware"/>
+      <geom type="cylinder" pos="0 0 .156" size=".101 .105" material="powder"/>
+      <geom type="cylinder" pos="0 0 .071" size=".112 .013" material="steel"/>
+      <geom type="cylinder" pos="0 0 .270" size=".103 .012" material="steel"/>
+      <geom type="box" pos="0 -.099 .154" size=".047 .006 .060" material="steel"/>
+      <geom type="box" pos="0 -.106 .163" size=".027 .002 .009" rgba=".45 .85 .59 1"/>
+      <geom type="cylinder" pos="-.146 -.113 .047" size=".018 .006" material="hardware"/>
+      <geom type="cylinder" pos=".146 -.113 .047" size=".018 .006" material="hardware"/>
+      <geom type="cylinder" pos="-.146 .113 .047" size=".018 .006" material="hardware"/>
+      <geom type="cylinder" pos=".146 .113 .047" size=".018 .006" material="hardware"/>
+      <body name="arm_shoulder" pos="0 0 .400">
+        <joint name="shoulder_pan" type="hinge" axis="0 0 1"/>
+        <geom type="cylinder" size=".105 .054" material="sage"/>
+        <geom type="cylinder" pos="0 0 .056" size=".071 .008" material="hardware"/>
+        <geom type="cylinder" pos="0 0 .065" size=".037 .005" material="steel"/>
+        <geom type="box" pos=".265 0 .009" size=".220 .064 .042" material="sage"/>
+        <geom type="box" pos=".265 0 .053" size=".174 .043 .005" material="powder"/>
+        <geom type="box" pos=".251 -.064 .011" size=".134 .004 .017" material="powder"/>
+        <geom type="cylinder" pos=".53 0 .005" size=".082 .049" material="sage"/>
+        <geom type="cylinder" pos=".53 0 .056" size=".061 .008" material="hardware"/>
+        <geom type="cylinder" pos=".53 0 .065" size=".029 .005" material="steel"/>
+        <body name="arm_elbow" pos=".53 0 -.052">
+          <joint name="elbow_pan" type="hinge" axis="0 0 1"/>
+          <geom type="cylinder" size=".071 .014" material="steel"/>
+          <geom type="box" pos=".234 0 -.016" size=".192 .052 .027" material="powder"/>
+          <geom type="box" pos=".234 0 .014" size=".153 .034 .004" material="sage"/>
+          <geom type="cylinder" pos=".48 0 -.014" size=".067 .034" material="sage"/>
+          <geom type="cylinder" pos=".48 0 .026" size=".045 .008" material="steel"/>
+          <body name="arm_tool" pos=".48 0 0">
+            <joint name="tool_slide" type="slide" axis="0 0 -1" range="-.025 .17"/>
+            <geom type="cylinder" pos="0 0 -.015" size=".013 .082" material="hardware"/>
+            <geom type="cylinder" pos="0 0 -.091" size=".030 .020" material="steel"/>
+            <geom name="suction_indicator" type="cylinder" pos="0 0 -.100" size=".031 .005" rgba=".47 .64 .57 1"/>
+            <geom type="cylinder" pos="0 0 -.117" size=".024 .009" rgba=".12 .15 .15 1"/>
+            <site name="tool_tip" type="sphere" size=".004" pos="0 0 -.126" rgba="0 0 0 0"/>
+          </body>
+        </body>
+      </body>
+    </body>
+
+    <!-- Workbench wall, pegboard and shelving -->
+    <geom type="box" pos="-1.53 2.33 1.39" size="1.13 .04 .53" rgba=".56 .64 .59 1"/>
+    <geom type="box" pos="-1.53 2.295 1.39" size="1.095 .015 .49" rgba=".61 .69 .63 1"/>
+    <geom type="box" pos="-1.53 2.225 .905" size="1.07 .112 .029" material="worktop"/>
+    <geom type="box" pos="-2.203 2.222 .979" size=".130 .083 .047" rgba=".40 .52 .48 1"/>
+    <geom type="box" pos="-1.944 2.222 .969" size=".096 .083 .037" rgba=".58 .50 .36 1"/>
+    <geom type="box" pos="-1.024 2.234 1.027" size=".119 .087 .095" rgba=".32 .42 .41 1"/>
+    <geom type="box" pos="-1.024 2.140 1.038" size=".087 .005 .067" rgba=".38 .50 .49 1"/>
+
+    <!-- Living room and adjacent workspace -->
+    <geom type="box" pos="1.485 -.055 .003" size="1.275 .887 .006" rgba=".32 .43 .39 1"/>
+    <geom type="box" pos="1.485 -.055 .009" size="1.220 .832 .003" material="rug"/>
+    <site name="living_room_zone" type="box" pos="1.485 -.055 .012" size="1.220 .832 .003" rgba="0 0 0 0"/>
+    <geom type="box" pos="4.045 -.070 .003" size=".750 .823 .006" rgba=".43 .50 .52 1"/>
+    <geom type="box" pos="4.045 -.070 .009" size=".701 .778 .003" material="desk_mat"/>
+    <site name="desk_zone" type="box" pos="4.045 -.070 .012" size=".701 .778 .003" rgba="0 0 0 0"/>
+
+    <body name="sofa" pos="1.36 1.72 0">
+      <geom type="box" pos="0 0 .16" size="1.10 .38 .090" material="sofa"/>
+      <geom type="box" pos="-.86 .25 .082" size=".044 .043 .082" material="edge"/>
+      <geom type="box" pos=".86 .25 .082" size=".044 .043 .082" material="edge"/>
+      <geom type="box" pos="-.86 -.25 .082" size=".044 .043 .082" material="edge"/>
+      <geom type="box" pos=".86 -.25 .082" size=".044 .043 .082" material="edge"/>
+      <geom type="box" pos="0 .307 .425" size="1.11 .096 .237" material="sofa" euler="-.045 0 0"/>
+      <geom type="box" pos="-1.01 -.031 .332" size=".113 .355 .132" material="sofa"/>
+      <geom type="box" pos="1.01 -.031 .332" size=".113 .355 .132" material="sofa"/>
+      <geom type="box" pos="-.451 -.04 .269" size=".434 .314 .085" material="cushion"/>
+      <geom type="box" pos=".451 -.04 .269" size=".434 .314 .085" material="cushion"/>
+      <geom type="box" pos="-.451 .191 .482" size=".427 .070 .153" material="cushion" euler="-.17 0 0"/>
+      <geom type="box" pos=".451 .191 .482" size=".427 .070 .153" material="cushion" euler="-.17 0 0"/>
+      <geom type="box" pos="-.717 .081 .473" size=".121 .047 .119" euler="-.34 0 -.18" rgba=".74 .61 .40 1"/>
+      <geom type="box" pos=".702 .082 .475" size=".124 .049 .118" euler="-.27 .08 .18" rgba=".76 .76 .66 1"/>
+      <geom type="box" pos=".935 -.075 .466" size=".120 .174 .008" rgba=".47 .60 .56 1"/>
+    </body>
+    <body name="wall_art" pos="1.32 2.386 1.071">
+      <geom type="box" pos="0 0 0" size=".415 .018 .285" material="edge"/>
+      <geom type="box" pos="0 -.020 0" size=".390 .005 .26" rgba=".85 .83 .72 1"/>
+      <geom type="cylinder" pos="-.10 -.028 .052" quat=".70710678 .70710678 0 0" size=".118 .004" rgba=".66 .42 .28 1"/>
+      <geom type="box" pos=".103 -.032 -.005" size=".189 .004 .070" euler="0 -.40 0" rgba=".41 .53 .46 1"/>
+      <geom type="box" pos="-.045 -.034 -.146" size=".222 .004 .037" euler="0 .22 0" rgba=".67 .70 .56 1"/>
+    </body>
+    <body name="plant" pos="2.91 1.76 0">
+      <geom type="cylinder" pos="0 0 .070" size=".140 .070" rgba=".57 .42 .34 1"/>
+      <geom type="cylinder" pos="0 0 .147" size=".159 .025" rgba=".64 .48 .38 1"/>
+      <geom type="cylinder" pos="0 0 .174" size=".133 .003" rgba=".27 .23 .19 1"/>
+      <geom type="capsule" fromto="0 0 .172 .02 .03 .71" size=".012" rgba=".27 .42 .28 1"/>
+      <geom type="capsule" fromto="0 0 .248 -.11 -.037 .54" size=".009" rgba=".30 .44 .30 1"/>
+      <geom type="capsule" fromto="0 0 .283 .146 -.01 .49" size=".008" rgba=".30 .44 .30 1"/>
+      <geom type="ellipsoid" pos="-.133 -.042 .508" size=".046 .102 .018" euler=".55 .36 -1.05" rgba=".35 .52 .35 1"/>
+      <geom type="ellipsoid" pos=".132 .034 .484" size=".050 .102 .019" euler=".53 -.20 1.19" rgba=".28 .45 .32 1"/>
+      <geom type="ellipsoid" pos="-.068 .065 .617" size=".046 .096 .020" euler=".55 -.35 -.85" rgba=".33 .49 .34 1"/>
+      <geom type="ellipsoid" pos=".074 .040 .695" size=".041 .101 .017" euler=".67 .08 -.84" rgba=".42 .55 .35 1"/>
+      <geom type="ellipsoid" pos=".018 -.085 .564" size=".053 .105 .020" euler=".30 -.26 -.07" rgba=".40 .57 .40 1"/>
+    </body>
+    <body name="desk" pos="4.02 1.71 0">
+      <geom type="box" pos="0 0 .720" size=".790 .367 .026" material="edge"/>
+      <geom type="box" pos="0 0 .748" size=".800 .375 .012" material="worktop"/>
+      <geom type="box" pos="-.694 -.273 .362" size=".028 .028 .362" material="steel"/>
+      <geom type="box" pos=".694 -.273 .362" size=".028 .028 .362" material="steel"/>
+      <geom type="box" pos="-.694 .290 .362" size=".028 .028 .362" material="steel"/>
+      <geom type="box" pos=".694 .290 .362" size=".028 .028 .362" material="steel"/>
+      <geom type="box" pos="0 .290 .641" size=".712 .026 .031" material="steel"/>
+      <geom type="box" pos="-.114 .112 .770" size=".165 .088 .012" material="steel"/>
+      <geom type="box" pos="-.114 .137 .873" size=".041 .031 .095" material="steel"/>
+      <geom type="box" pos="-.114 .121 1.054" size=".300 .029 .177" material="steel"/>
+      <geom type="box" pos="-.114 .089 1.054" size=".277 .006 .152" rgba=".19 .34 .37 1"/>
+      <geom type="box" pos="-.114 -.152 .768" size=".172 .066 .009" rgba=".32 .37 .34 1"/>
+      <geom type="box" pos=".128 -.145 .773" size=".033 .046 .014" material="steel"/>
+      <geom type="cylinder" pos=".570 .090 .769" size=".087 .010" material="steel"/>
+      <geom type="capsule" fromto=".570 .09 .779 .570 .09 1.077" size=".012" material="steel"/>
+      <geom type="capsule" fromto=".570 .09 1.077 .478 .034 1.180" size=".009" material="steel"/>
+      <geom type="ellipsoid" pos=".460 .030 1.178" size=".093 .077 .038" rgba=".69 .59 .35 1"/>
+      <geom type="box" pos=".389 -.175 .767" size=".097 .062 .008" rgba=".58 .41 .32 1"/>
+      <geom type="box" pos=".399 -.173 .779" size=".081 .051 .006" rgba=".80 .76 .61 1"/>
+    </body>
+    <body name="vacuum_dock" pos=".675 -1.239 0">
+      <geom type="box" pos="0 -.205 .079" size=".174 .053 .079" material="steel"/>
+      <geom type="box" pos="0 -.190 .154" size=".148 .021 .013" material="vac_trim"/>
+      <geom type="box" pos="0 -.192 .167" size=".041 .007 .003" rgba=".45 .72 .55 1"/>
+      <geom type="box" pos="0 -.005 .004" size=".194 .208 .009" rgba=".25 .30 .29 1"/>
+    </body>
+
+    <body name="vacuum_base" pos=".675 -1.239 .019">
+      <joint name="base_x" type="slide" axis="1 0 0"/>
+      <joint name="base_y" type="slide" axis="0 1 0"/>
+      <joint name="base_yaw" type="hinge" axis="0 0 1"/>
+      <geom type="cylinder" pos="0 0 .022" size=".179 .027" material="steel"/>
+      <geom type="cylinder" pos="0 0 .049" size=".187 .022" material="vac_trim"/>
+      <geom type="cylinder" pos="0 0 .054" size=".189 .010" material="steel"/>
+      <geom type="cylinder" pos="0 0 .071" size=".177 .019" material="vac_top"/>
+      <geom type="cylinder" pos="0 0 .091" size=".155 .005" material="vac_trim"/>
+      <geom type="cylinder" pos="0 0 .095" size=".144 .004" material="vac_top"/>
+      <geom type="cylinder" pos="-.060 0 .102" size=".046 .013" material="vac_trim"/>
+      <geom type="cylinder" pos="-.060 0 .117" size=".038 .005" material="vac_top"/>
+      <geom type="box" pos=".098 0 .097" size=".033 .012 .004" material="vac_trim"/>
+      <geom name="vacuum_indicator" type="box" pos=".102 0 .102" size=".017 .005 .002" rgba=".35 .67 .51 1"/>
+      <geom type="box" pos=".166 0 .052" size=".022 .061 .012" rgba=".10 .16 .16 1"/>
+      <geom type="cylinder" pos=".106 -.149 .012" size=".021 .005" material="steel"/>
+      <geom type="capsule" fromto=".106 -.149 .012 .160 -.158 .012" size=".004" material="vac_trim"/>
+      <geom type="capsule" fromto=".106 -.149 .012 .087 -.208 .012" size=".004" material="vac_trim"/>
+      <geom type="capsule" fromto=".106 -.149 .012 .057 -.123 .012" size=".004" material="vac_trim"/>
+      <body name="left_wheel_body" pos="0 .124 .020">
+        <joint name="left_wheel" type="hinge" axis="0 1 0"/>
+        <geom type="cylinder" size=".028 .014" quat=".70710678 .70710678 0 0" rgba=".10 .14 .15 1"/>
+      </body>
+      <body name="right_wheel_body" pos="0 -.124 .020">
+        <joint name="right_wheel" type="hinge" axis="0 1 0"/>
+        <geom type="cylinder" size=".028 .014" quat=".70710678 .70710678 0 0" rgba=".10 .14 .15 1"/>
+      </body>
+    </body>
+    <include file="scene_details.xml"/>
+  </worldbody>
+</mujoco>
