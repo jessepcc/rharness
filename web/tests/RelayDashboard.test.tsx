@@ -58,7 +58,7 @@ beforeEach(() => { vi.mocked(post).mockReset().mockResolvedValue(undefined); });
 afterEach(cleanup);
 
 describe('parcel relay console', () => {
-  it('reopens the camera after the server reconnects at the same URL', () => {
+  it('keeps the fresh camera stream across reconnect, expansion and collapse', async () => {
     const state = provide();
     const { rerender } = render(<App />);
     const previous = screen.getByRole('img', { name: 'Live workcell camera' });
@@ -70,7 +70,12 @@ describe('parcel relay console', () => {
     rerender(<App />);
     const current = screen.getByRole('img', { name: 'Live workcell camera' });
     expect(current).not.toBe(previous);
-    expect(current.getAttribute('src')).toBe(`${relay.camera}?retry=1`);
+    const fresh = current.getAttribute('src');
+    expect(fresh).toBe(`${relay.camera}?session=1`);
+    await clickButton('Expand workcell camera');
+    expect(screen.getByAltText('Live workcell camera').getAttribute('src')).toBe(fresh);
+    fireEvent.click(screen.getByLabelText('Close expanded camera'));
+    expect(screen.getByAltText('Live workcell camera').getAttribute('src')).toBe(fresh);
   });
 
   it('shows one workcell camera and the route supplied by observation', async () => {

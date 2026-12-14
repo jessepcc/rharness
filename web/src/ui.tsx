@@ -19,34 +19,42 @@ export function PanelTitle({ icon, title, children }: { icon: ReactNode; title: 
   );
 }
 
-export const CameraConnected = createContext(true);
+const CameraGeneration = createContext<number | null>(0);
 
-export function CameraImage({ url, alt }: { url: string; alt: string }) {
-  const connected = useContext(CameraConnected);
+export function CameraSession({ connected, children }: { connected: boolean; children: ReactNode }) {
+  // Chrome can reuse the final MJPEG frame after graceful EOF. Keep the new
+  // URL across camera remounts, including switching into or out of a dialog.
+  const [generation, setGeneration] = useState(0);
+  useEffect(() => {
+    if (!connected) setGeneration((value) => value + 1);
+  }, [connected]);
+  return <CameraGeneration.Provider value={connected ? generation : null}>{children}</CameraGeneration.Provider>;
+}
+
+type CameraProps = { url: string; alt: string };
+
+export function CameraImage({ url, alt }: CameraProps) {
+  const generation = useContext(CameraGeneration);
+  if (generation === null) {
+    return <span className="feed-placeholder"><VideoOff size={20} />Camera offline</span>;
+  }
+  const src = generation ? `${url}${url.includes('?') ? '&' : '?'}session=${generation}` : url;
+  return <CameraStream key={src} url={src} alt={alt} />;
+}
+
+function CameraStream({ url, alt }: CameraProps) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const attempt = useRef(0);
 
   useEffect(() => {
-    // Chrome can reuse the final MJPEG frame after a graceful EOF without
-    // firing an image error. Reconnect with a fresh URL on the next session.
-    if (!connected) {
-      attempt.current += 1;
-      setLoaded(false);
-      setFailed(false);
-      return;
-    }
     if (!failed) return;
     const retry = window.setTimeout(() => {
       attempt.current += 1;
       setFailed(false);
     }, 2500);
     return () => window.clearTimeout(retry);
-  }, [connected, failed]);
-
-  if (!connected) {
-    return <span className="feed-placeholder"><VideoOff size={20} />Camera offline</span>;
-  }
+  }, [failed]);
 
   return (
     <>
