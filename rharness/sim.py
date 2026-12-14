@@ -79,6 +79,7 @@ class Simulation:
             raise ValueError("speed must be between 0.1 and 50")
         self.speed = speed
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scene")
+        self._renderer = None
         self._pulse: asyncio.Task | None = None
         self._policies: dict[str, Policy] = {}
         self._manifest: dict[str, Manifest] = {}
@@ -95,13 +96,28 @@ class Simulation:
         # The GL context, scene mutation and rendering all belong to one thread.
         if sys.platform.startswith("linux"):
             os.environ.setdefault("MUJOCO_GL", "egl")
+        elif sys.platform == "darwin":
+            os.environ.setdefault("MUJOCO_GL", "cgl")
         import mujoco
 
+        if sys.platform == "darwin":
+            from mujoco import cgl
+
+            # MuJoCo chooses its backend at import. GLFW uses AppKit on the main thread.
+            if getattr(mujoco, "GLContext", None) is not cgl.GLContext:
+                raise RuntimeError("The macOS scene worker requires MUJOCO_GL=cgl before import")
+
         scene = self._create_scene()
-        renderer = mujoco.Renderer(scene.model, height=self.height, width=self.width)
-        if hasattr(self, "_renderer"):
+        # Renderer construction makes a new context current. Free the old GL objects
+        # first, or their IDs can refer to the replacement's offscreen framebuffer.
+        self._close_renderer()
+        self._renderer = mujoco.Renderer(scene.model, height=self.height, width=self.width)
+        self._scene = scene
+
+    def _close_renderer(self) -> None:
+        if self._renderer is not None:
             self._renderer.close()
-        self._scene, self._renderer = scene, renderer
+            self._renderer = None
 
     def _jpeg(self, robot: str) -> bytes:
         self._renderer.update_scene(self._scene.data, camera=self.shared_camera or robot)
@@ -221,9 +237,11 @@ class Simulation:
         if self._pulse:
             self._pulse.cancel()
             await asyncio.gather(self._pulse, return_exceptions=True)
-        if hasattr(self, "_renderer"):
-            await self._call(self._renderer.close)
-        self._worker.shutdown()
+        try:
+            if self._renderer is not None:
+                await self._call(self._close_renderer)
+        finally:
+            self._worker.shutdown()
 
 
 class SimBackend(Simulation):
