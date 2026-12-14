@@ -1,11 +1,12 @@
 {
   "name": "rharness-console",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node notices.mjs",
     "preview": "vite preview",
     "test": "vitest run --environment jsdom"
   },
@@ -23,6 +24,6 @@
     "jsdom": "^26.1.0",
     "typescript": "~5.8.3",
     "vite": "^6.4.1",
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.12"
   }
 }

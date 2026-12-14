@@ -33,6 +33,11 @@ jobs:
           python3 -c 'import platform; assert platform.machine() == "arm64"'
           node -e 'require("node:assert").strictEqual(process.arch, "arm64")'
       - run: make check
+      - name: Install the release wheel outside the checkout
+        if: runner.os == 'Linux'
+        run: make packaging-check
+      - name: Ensure setup reuses the selected interpreter
+        run: make -B setup PYTHON=unavailable-interpreter
   ros:
     runs-on: ubuntu-24.04
     container: ros:jazzy-ros-base

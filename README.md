@@ -4,6 +4,8 @@ Give two virtual robot arms one goal. **Move the orange parcel to the opposite d
 
 The default demo runs in MuJoCo with a live camera, a React console and an MCP server. It needs no API key, model server or ROS installation. The operator chooses a destination. Robot assignments, the handoff location and the number of transfers come from the current scene and the available skills.
 
+![A live parcel handoff with the agent's MCP calls alongside the MuJoCo camera](docs/handoff.png)
+
 ## Run the demo
 
 From a checkout, use Python 3.12, Node.js 22 or newer, npm and Make. Headless Linux also needs EGL and a graphics driver. On Ubuntu 24.04 you can install the system dependencies with `sudo apt-get install python3-venv libegl1 libgl1-mesa-dri make`.
@@ -44,21 +46,15 @@ The [workcell model](rharness/assets/relay.json) specifies mechanical geometry a
 
 ## Connect an agent
 
-Start the harness first. Its Streamable HTTP MCP endpoint is [http://127.0.0.1:8000/mcp](http://127.0.0.1:8000/mcp). From the repository root, use either client.
+[Set up Codex, Claude Code or Antigravity](docs/agents.md) on the machine running the demo. All three can use the same Streamable HTTP server at `http://127.0.0.1:8000/mcp`. The [fleet skill](skills/rharness/SKILL.md) is also linked from the project skill directories.
 
-```sh
-codex mcp add rharness --url http://127.0.0.1:8000/mcp
+> Use rharness to deliver the orange parcel to the other dock. Verify placement and report the handoff and run ID.
 
-claude mcp add --transport http rharness http://127.0.0.1:8000/mcp
-```
+- **Goal dispatch** — `make demo MCP_CONTROL=goal` lets an agent specify a destination. The server chooses the route.
+- **Agent planning** — `make demo MCP_CONTROL=plan` hides the route from MCP and asks the client to supply its own dependent tasks. The operator still sees the workcell and route preview.
+- **Compare agents** — [Run matched trials](docs/agents.md#run-a-matched-comparison) on isolated simulators and export distances, timings and observed results. This is optional and uses your model accounts.
 
-The project links both clients' skill folders to [the fleet skill](skills/rharness/SKILL.md). Start a new client session in this checkout. If symlinks are unavailable, point the agent directly at that file. Try this prompt.
-
-> Deliver the orange parcel to the other dock. Inspect the camera, choose a route from current capabilities, and tell me where the handoff happened. Verify the final placement.
-
-The agent interprets natural language. It can call `list_robots`, `get_world_state` and `get_snapshot`, then submit just the observed destination ID to `deliver_parcel`. The server computes the route at dispatch. `wait_for_event` wakes on terminal results, scene changes and faults. Check the returned run ID through completion. A single wake may only indicate an intermediate placement.
-
-For other workflows use `dispatch_skill`, `dispatch_plan` or `cancel_skill`. The dashboard shows advertised tools, online namespaces and observed tool calls. Use `.venv/bin/python -m rharness --agent "my agent / model"` to label a connected runtime. The server has no access to a client's private reasoning.
+The default mode offers both dispatch paths, single skills, discovery, snapshots, cancellation and event-driven verification. The activity panel shows observed tool calls. The displayed agent name is an operator-supplied label.
 
 ## Profiles
 
@@ -81,3 +77,18 @@ make check
 ```
 
 This builds the console, runs React component tests, checks Python formatting and lint, and runs pytest with coverage. Tests exercise real MuJoCo motion, contacts and camera rendering, a renamed workcell, route changes, a three-carrier graph, failed pickup and interrupted motion. Rendering tests check that the same seed restores the camera image after a shuffle. Loopback tests exercise HTTP, WebSocket, MJPEG, event-driven MCP completion and restarting with live clients attached. The [CI workflow](.github/workflows/verify.yml) runs the simulator on Apple Silicon and Linux. The middleware tests skip locally unless the [ROS overlay](docs/ros.md) is present.
+
+## Packaging and contribution
+
+Run `make wheel` for an installable wheel including the built dashboard and simulation assets. Run `make packaging-check` to install it in a clean environment and launch it outside the checkout. To run from a local wheel in a fresh Python 3.12 environment, use the appropriate filename from `dist/`.
+
+```sh
+python -m pip install 'dist/rharness-0.1.0-py3-none-any.whl[sim]'
+rharness --seed 7
+```
+
+A direct Python-only build from source requires a separate dashboard build. For development, `make demo` builds both. See [contribution and testing guidance](CONTRIBUTING.md).
+
+## License
+
+The project is available under [Apache-2.0](LICENSE). The bundled web libraries and fonts keep their own licenses. The console build includes their texts in `THIRD-PARTY-NOTICES.txt`.

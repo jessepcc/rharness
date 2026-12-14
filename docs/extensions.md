@@ -33,6 +33,8 @@ The apartment adapter supplies a scene with exactly two bodies. Keep each step s
 
 Implement the [Backend protocol](../rharness/contracts.py) and pass it to `Fleet`. On the asyncio thread, register a validated manifest at startup and on each heartbeat, report poses and joints with `observe`, publish camera JPEGs with `frame`, and signal material changes with `change`. In a threaded adapter, schedule those calls with `loop.call_soon_threadsafe`.
 
+For shared physical state, a backend can implement a synchronous `validate_plan(tasks)` check. The scheduler passes schema-checked tasks in dependency order immediately before accepting a mission. Raise `ValueError` to reject the whole plan. Keep this check local and free of side effects. The relay uses it to validate a continuous path for a single parcel.
+
 Each action receives a feedback callback and a cooperative cancellation event. A terminal `Result` means the robot has stopped. Raise `StopUnconfirmed` on unknown delivery or an uncertain stop. The fleet holds the robot and zones while cancelling. The default heartbeat threshold is three seconds and the CLI cancellation grace period is four seconds. These use monotonic host time independently of the simulation clock.
 
 The fleet accepts arbitrary robot IDs consistent with the name schema. The supplied ROS demo bridge limits discovery to the two simulated IDs and checks for a fresh MuJoCo manifest. Each ROS action server independently validates the skill and checks its own reservations.

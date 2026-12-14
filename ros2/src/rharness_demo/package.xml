@@ -4,7 +4,7 @@
   <version>0.1.0</version>
   <description>Virtual scene and S1 skill action servers for rharness.</description>
   <maintainer email="9313609+jessepcc@users.noreply.github.com">jessepcc</maintainer>
-  <license>Proprietary</license>
+  <license>Apache-2.0</license>
   <exec_depend>builtin_interfaces</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>launch</exec_depend>

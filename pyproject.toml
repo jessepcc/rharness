@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=75"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,9 @@ name = "rharness"
 version = "0.1.0"
 description = "Event-driven fleet coordination for simulated robots and ROS 2 skills"
 requires-python = ">=3.12"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = [
   "fastapi>=0.120,<1",
   "uvicorn>=0.34,<1",
@@ -29,7 +32,7 @@ rharness = "rharness.__main__:main"
 packages = ["rharness"]
 
 [tool.setuptools.package-data]
-rharness = ["*.xml", "assets/*"]
+rharness = ["*.xml", "assets/*", "web/dist/*", "web/dist/assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
