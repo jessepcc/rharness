@@ -3,6 +3,7 @@ import asyncio
 import pytest
 from pydantic import ValidationError
 
+from rharness import fleet as scheduler
 from rharness.apartment import DEMO
 from rharness.contracts import Plan, Result, Skill, StopUnconfirmed, Task
 from rharness.fleet import Fleet
@@ -267,3 +268,90 @@ async def test_uncertain_cancel_reports_failure_and_keeps_reservation(fleet):
     assert run.status == "failed"
     assert fleet.resources()[1] == {"desk": ARM}
     assert "Stop unconfirmed" in run.jobs["test"].message
+
+
+async def test_mutated_plan_is_revalidated_before_admission(fleet):
+    plan = single()
+    plan.tasks.append(plan.tasks[0])
+    with pytest.raises(ValidationError, match="duplicate task ID"):
+        fleet.dispatch(plan)
+
+    plan.tasks.pop()
+    plan.tasks[0].timeout_s = 0
+    with pytest.raises(ValidationError, match="timeout_s"):
+        fleet.dispatch(plan)
+
+    assert not fleet.runs and not fleet.resources()[0] and fleet.backend.calls.empty()
+
+
+async def test_register_takes_a_snapshot_of_mutable_capabilities(fleet):
+    manifest = MANIFESTS[ARM].model_copy(deep=True)
+    manifest.policy = "Replacement arm policy"
+    fleet.register(manifest)
+    manifest.skills[0].zones.clear()
+
+    fleet.dispatch(single())
+    assert await fleet.backend.started() == (ARM, None)
+    assert fleet.resources()[1] == {"desk": ARM}
+    await fleet.backend.complete(ARM)
+
+
+async def test_expired_task_never_sends_goal(fleet, monkeypatch):
+    now = scheduler.monotonic()
+    monkeypatch.setattr(scheduler, "monotonic", lambda: now)
+    run = fleet.dispatch(single(timeout_s=0.1))
+    now += 0.2
+    await asyncio.wait_for(run.jobs["test"].worker, timeout=1)
+
+    assert run.jobs["test"].status == "timed_out"
+    assert not fleet.resources()[0] and fleet.backend.calls.empty()
+
+
+async def test_backend_coroutine_cancellation_immediately_quarantines_resources(fleet):
+    run = fleet.dispatch(single())
+    await fleet.backend.started()
+    other = fleet.dispatch(single(VACUUM))
+    fleet.backend.pending[ARM][0].cancel()
+    await asyncio.sleep(0)
+
+    assert run.status == other.status == "failed"
+    assert fleet.resources()[1] == {"desk": ARM}
+
+
+async def test_late_driver_error_cannot_replace_watchdog_outcome(fleet, monkeypatch):
+    execute = fleet.backend.execute
+
+    async def late_error(*args):
+        try:
+            return await execute(*args)
+        except asyncio.CancelledError as exc:
+            raise StopUnconfirmed("Late driver error") from exc
+
+    monkeypatch.setattr(fleet.backend, "execute", late_error)
+    run = fleet.dispatch(single())
+    await fleet.backend.started()
+    fleet.cancel(run.id)
+    await asyncio.wait_for(run.jobs["test"].worker, timeout=1)
+
+    assert run.status == "failed"
+    assert "Cancellation deadline exceeded" in run.jobs["test"].message
+    assert sum(event["kind"] == "safety" for event in fleet.events) == 1
+
+
+async def test_summary_keeps_recent_finishes_in_completion_order(fleet):
+    older = fleet.dispatch(single())
+    await fleet.backend.started()
+    completed = []
+    for _ in range(4):
+        run = fleet.dispatch(single(VACUUM, "living_room"))
+        await fleet.backend.started()
+        await fleet.backend.complete(VACUUM)
+        completed.append(run.id)
+
+    active = fleet.dispatch(single(VACUUM, "living_room"))
+    await fleet.backend.started()
+    await fleet.backend.complete(ARM)
+
+    ids = [run["id"] for run in fleet.summary()["runs"]]
+    assert ids == [active.id, *completed[-2:], older.id]
+    await fleet.backend.complete(VACUUM)

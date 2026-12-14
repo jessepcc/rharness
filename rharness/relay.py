@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from secrets import randbelow
 
+from .contracts import Task
 from .delivery import DeliveryGraph
 from .fleet import Run
 from .sim import CAMERA, Simulation
@@ -21,7 +22,7 @@ class RelayBackend(Simulation):
     def __init__(self, *, speed: float = 1, seed: int | None = None):
         super().__init__(speed=speed)
         self.seed = randbelow(2**31) if seed is None else seed
-        self.run_id: str | None = None
+        self._previous_run_id: str | None = None
         self.blocked: set[str] = set()
 
     def _create_scene(self):
@@ -34,7 +35,7 @@ class RelayBackend(Simulation):
         self.stations = self._scene.stations
         self.destination = self._scene.destination
         self.blocked = set()
-        self.run_id = None
+        self._previous_run_id = next(reversed(self._fleet.runs), None)
         self.interrupted = False
 
     async def _observe(self, robot: str) -> dict:
@@ -56,18 +57,21 @@ class RelayBackend(Simulation):
     def telemetry(self) -> dict:
         graph = self._graph()
         at = self.parcel["at"]
+        latest = next(reversed(self._fleet.runs), None)
+        run = self._fleet.runs.get(latest) if latest != self._previous_run_id else None
+        running = run is not None and run.status == "running"
         route, problem = [], None
         if self.interrupted:
             problem = INTERRUPTED
-        elif at is not None or not self._active:
+        elif at is not None or not running:
             try:
                 route = [asdict(leg) for leg in graph.route(at, self.destination)]
             except ValueError as exc:
                 problem = str(exc)
-        camera = next((k for k in self._manifest if self._fleet.robots[k].online), None)
-        # A raw skill dispatch can supersede an earlier delivery.
-        latest = next(reversed(self._fleet.runs), None)
-        run = self._fleet.runs.get(self.run_id) if latest == self.run_id else None
+        camera = next(
+            (k for k, robot in self._fleet.robots.items() if k in self._manifest and robot.online),
+            None,
+        )
         return {
             "relay": {
                 "seed": self.seed,
@@ -82,7 +86,8 @@ class RelayBackend(Simulation):
                     for s in self.stations.values()
                 ],
                 "destination": self.destination,
-                "verified": not self.interrupted
+                "verified": not self._fleet.resetting
+                and not self.interrupted
                 and at == self.destination
                 and (run is None or run.status == "succeeded"),
                 "route": route,
@@ -92,6 +97,8 @@ class RelayBackend(Simulation):
         }
 
     def _require_idle(self):
+        if self._fleet.closing:
+            raise ValueError("Fleet unavailable during shutdown")
         if (
             self._fleet.resetting
             or self._fleet.resources()[0]
@@ -120,7 +127,8 @@ class RelayBackend(Simulation):
             raise ValueError("Unknown or blocked destination")
         with self._editing():
             await self._call(self._scene.style, destination, blocked)
-            self.destination, self.blocked, self.run_id = destination, blocked, None
+            self.destination, self.blocked = destination, blocked
+            self._previous_run_id = next(reversed(self._fleet.runs), None)
             await self._capture(next(iter(self._manifest)))
             self._fleet.change(f"Destination · {destination} · blocked {sorted(blocked)}")
 
@@ -142,6 +150,25 @@ class RelayBackend(Simulation):
         if destination is not None and destination != self.destination:
             await self.target(destination)
         plan = self._graph().plan(self.parcel["name"], self.parcel["at"], self.destination)
-        run = self._fleet.dispatch(plan)
-        self.run_id = run.id
-        return run
+        return self._fleet.dispatch(plan)
+
+    def validate_plan(self, tasks: list[Task]) -> None:
+        """Validate the parcel's complete trajectory in scheduler dependency order."""
+        self._require_idle()
+        if self.interrupted:
+            raise ValueError(INTERRUPTED)
+        at = self.parcel["at"]
+        if at is None:
+            raise ValueError("Parcel is not at a verified station")
+        previous = None
+        for task in tasks:
+            if previous is not None and previous not in task.depends_on:
+                raise ValueError(f"{task.id} must depend on the preceding transfer {previous}")
+            source, target = task.params.get("source"), task.params.get("target")
+            if source != at:
+                raise ValueError(f"{task.id} must pick up the parcel at {at}")
+            if not isinstance(target, str) or target not in self.stations or target == source:
+                raise ValueError(f"{task.id} has an invalid transfer target")
+            if at in self.blocked or target in self.blocked:
+                raise ValueError(f"{task.id} uses a blocked station")
+            at, previous = target, task.id

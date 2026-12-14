@@ -29,6 +29,7 @@ class Job:
     stop: asyncio.Event = field(default_factory=asyncio.Event)
     outcome: str | None = None
     deadline: float = 0
+    finished_seq: int = 0
     worker: asyncio.Task | None = None
 
     def view(self) -> dict:
@@ -56,6 +57,10 @@ class Run:
         if states & {"failed", "timed_out"}:
             return "failed"
         return "cancelled" if "cancelled" in states else "succeeded"
+
+    @property
+    def finished_seq(self) -> int:
+        return max(job.finished_seq for job in self.jobs.values())
 
     def view(self) -> dict:
         return {
@@ -115,6 +120,12 @@ class Fleet(Board):
     def _jobs(self):
         return (j for run in self.runs.values() for j in run.jobs.values())
 
+    def _completed_runs(self) -> list[Run]:
+        return sorted(
+            (run for run in self.runs.values() if run.status != "running"),
+            key=lambda run: run.finished_seq,
+        )
+
     def resources(self) -> tuple[set[str], dict[str, str]]:
         # A quarantined action may still occupy the zone even after the run ended.
         occupied = dict(self.quarantine)
@@ -129,7 +140,11 @@ class Fleet(Board):
 
     def register(self, manifest: Manifest) -> None:
         before = self.revision
-        super().register(manifest)
+        robot = self.robots.get(manifest.id)
+        if robot and robot.manifest == manifest:
+            super().register(robot.manifest)
+        else:
+            super().register(Manifest.model_validate(manifest.model_dump(warnings=False)))
         if self.revision != before:
             self._schedule()
 
@@ -139,10 +154,11 @@ class Fleet(Board):
         if sum(r.status == "running" for r in self.runs.values()) >= 8:
             raise ValueError("too many active missions")
         # Validate the entire graph and derive locks from registered skills before any action.
+        plan = Plan.model_validate(plan.model_dump(warnings=False))
         specs = {s.id: s for s in plan.tasks}
         jobs = {}
         for key in TopologicalSorter({s.id: s.depends_on for s in plan.tasks}).static_order():
-            spec = specs[key].model_copy(deep=True)
+            spec = specs[key]
             robot = self.robots.get(spec.robot)
             if not robot or not robot.online or spec.robot in self.quarantine:
                 raise ValueError(f"{spec.robot} unavailable")
@@ -153,9 +169,11 @@ class Fleet(Board):
             if any(set(zones).intersection(held) for held in self.quarantine.values()):
                 raise ValueError("required zone quarantined")
             jobs[key] = Job(spec, contract, zones)
+        if validate_plan := getattr(self.backend, "validate_plan", None):
+            validate_plan([job.spec for job in jobs.values()])
         run = Run(plan.goal, jobs)
         if len(self.runs) >= 24:
-            del self.runs[next(k for k, v in self.runs.items() if v.status != "running")]
+            del self.runs[self._completed_runs()[0].id]
         self.runs[run.id] = run
         self.emit("mission", f"Accepted · {run.goal}")
         self._schedule()
@@ -200,8 +218,11 @@ class Fleet(Board):
         if status == "succeeded":
             job.progress = 1
         self.emit("task", f"{job.spec.robot} · {job.spec.id} {status} · {job.message}", wake=True)
+        job.finished_seq = self.seq
 
     def _isolate(self, job: Job, reason: str) -> None:
+        if job.status not in ACTIVE:
+            return
         self.quarantine[job.spec.robot] = job.zones
         self.emit("safety", f"{job.spec.robot} quarantined · {reason}", wake=True)
         self._finish(
@@ -223,8 +244,12 @@ class Fleet(Board):
             if job.stop.is_set():
                 self._finish(job, job.outcome, job.message)
                 return
+            remaining = job.deadline - monotonic()
+            if remaining <= 0:
+                self._finish(job, "timed_out", "Action deadline exceeded")
+                return
             result = await self.backend.execute(
-                spec.robot, spec.skill, spec.params, spec.timeout_s, feedback, job.stop
+                spec.robot, spec.skill, spec.params, remaining, feedback, job.stop
             )
             if job.status not in ACTIVE:
                 return
@@ -239,6 +264,9 @@ class Fleet(Board):
                     job.image = next(iter(frames.values()))
                     job.image_uri = f"/api/runs/{run.id}/tasks/{spec.id}/image.jpg"
                 self._finish(job, "succeeded" if result.success else "failed", result.summary)
+        except asyncio.CancelledError:
+            self._isolate(job, "Backend execution cancelled before a terminal result")
+            raise
         except StopUnconfirmed as exc:
             self._isolate(job, str(exc))
         except Exception as exc:
@@ -320,9 +348,8 @@ class Fleet(Board):
         state.pop("events")
         state.pop("revision")
         state.pop("agent")
-        state["runs"] = [r.view() for r in self.runs.values() if r.status == "running"] + [
-            r.view() for r in list(self.runs.values())[-3:] if r.status != "running"
-        ]
+        active = [run for run in self.runs.values() if run.status == "running"]
+        state["runs"] = [run.view() for run in (*active, *self._completed_runs()[-3:])]
         for robot in state["robots"]:
             robot.pop("joints")
             robot["skills"] = [s["name"] for s in robot["skills"]]
