@@ -14,6 +14,23 @@ make demo
 
 Open [the console](http://127.0.0.1:8000) and select **Start delivery**. The first launch creates a Python environment and builds the web app. Use `make demo PYTHON=python3.12` if necessary. On Linux without a GPU, try `LIBGL_ALWAYS_SOFTWARE=1 make demo`.
 
+### Apple Silicon
+
+Use a native terminal and the Xcode Command Line Tools for Make. If needed, install the tools with `xcode-select --install` and the runtimes with `brew install python@3.12 node`. Confirm all three architecture checks print `arm64`.
+
+```sh
+uname -m
+python3.12 -c 'import platform; print(platform.machine())'
+node -p process.arch
+unset MUJOCO_GL
+make check PYTHON=python3.12
+make demo
+```
+
+With a native Python 3.12 managed by uv, use `make check PYTHON="$(uv python find 3.12)"` instead. The first setup creates `.venv` and installs MuJoCo there. Make reuses this environment, so use a fresh checkout if your existing environment was created under Rosetta.
+
+Open [the dashboard](http://127.0.0.1:8000). The camera uses offscreen Apple CGL on the scene worker. Ordinary Python works here. MuJoCo's [passive window viewer](https://mujoco.readthedocs.io/en/stable/python.html#passive-viewer) has separate main-thread requirements. Avoid Linux EGL settings and GLFW in the macOS process. If another program preloads MuJoCo, set `MUJOCO_GL=cgl` before the first import. Press Control-C to stop the server, even with the camera open. Run `make demo` again for a new scene.
+
 ### See the robots change their plan
 
 1. Note the starting dock. Watch the first arm place the parcel on the chosen pad and move clear. The other arm can pick up only after the handoff is verified.
@@ -61,4 +78,4 @@ This is a virtual demo. The relay uses known simulator poses and idealized sucti
 make check
 ```
 
-This builds the console, runs React component tests, checks Python formatting and lint, and runs pytest with coverage. Tests exercise real MuJoCo motion, contacts and camera rendering, a renamed workcell, route changes, a three-carrier graph, failed pickup and interrupted motion. Loopback tests use the HTTP API, WebSocket, MJPEG stream and an MCP client. The ROS middleware test skips unless the ROS overlay is present. [ROS instructions](docs/ros.md) and the [CI workflow](.github/workflows/verify.yml) cover that environment.
+This builds the console, runs React component tests, checks Python formatting and lint, and runs pytest with coverage. Tests exercise real MuJoCo motion, contacts and camera rendering, a renamed workcell, route changes, a three-carrier graph, failed pickup and interrupted motion. Rendering tests check that the same seed restores the camera image after a shuffle. Loopback tests exercise HTTP, WebSocket, MJPEG, event-driven MCP completion and restarting with live clients attached. The [CI workflow](.github/workflows/verify.yml) runs the simulator on Apple Silicon and Linux. The middleware tests skip locally unless the [ROS overlay](docs/ros.md) is present.
