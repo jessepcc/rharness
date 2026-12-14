@@ -3,8 +3,8 @@ import asyncio
 import pytest
 from pydantic import ValidationError
 
+from rharness.apartment import DEMO
 from rharness.contracts import Plan, Result, Skill, StopUnconfirmed, Task
-from rharness.demo import DEMO
 from rharness.fleet import Fleet
 from rharness.sim import ARM, MANIFESTS, VACUUM
 

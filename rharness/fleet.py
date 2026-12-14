@@ -285,6 +285,7 @@ class Fleet(Board):
 
     def state(self) -> dict:
         return {
+            **getattr(self.backend, "telemetry", dict)(),
             "backend": getattr(self.backend, "name", "ros"),
             "revision": self.revision,
             "cursor": self.cursor,

@@ -2,9 +2,12 @@ PYTHON ?= python3
 PY := .venv/bin/python
 SPEED ?= 1
 
-.PHONY: demo setup web test check ros
+.PHONY: demo apartment setup web test check ros
 demo: setup web
-	$(PY) -m rharness --speed $(SPEED)
+	$(PY) -m rharness --backend relay --speed $(SPEED) $(if $(SEED),--seed $(SEED))
+
+apartment: setup web
+	$(PY) -m rharness --backend sim --speed $(SPEED)
 
 setup: .venv/.installed
 .venv/.installed: pyproject.toml

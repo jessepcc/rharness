@@ -68,38 +68,25 @@ MANIFESTS = {
 }
 
 
-class SimBackend:
-    name = "sim"
+class Simulation:
+    """One physics thread owns the scene and GL context for all skill servers."""
 
-    def __init__(self, *, speed: float = 1.0, policies: tuple[Policy, ...] = ()) -> None:
+    width, height = 512, 320
+    shared_camera: str | None = None
+
+    def __init__(self, *, speed: float = 1.0) -> None:
         if not 0.1 <= speed <= 50:
             raise ValueError("speed must be between 0.1 and 50")
         self.speed = speed
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scene")
         self._pulse: asyncio.Task | None = None
-        self._policies = {p.manifest.id: p for p in policies}
-        if len(self._policies) != len(policies) or self._policies.keys() - MANIFESTS.keys():
-            raise ValueError("provide at most one policy per simulated robot")
-        self._autonomous = dict(MANIFESTS)
-        for robot, policy in self._policies.items():
-            manifest = policy.manifest
-            if (
-                manifest.mode != "autonomous"
-                or manifest.cameras != [CAMERA]
-                or manifest.hardware != "MuJoCo"
-            ):
-                raise ValueError("policy must describe an autonomous MuJoCo robot with camera_3p")
-            if robot == ARM and any("desk" not in skill.zones for skill in manifest.skills):
-                raise ValueError("arm skills must reserve the desk")
-            self._autonomous[robot] = manifest
-        self._manifest = dict(self._autonomous)
+        self._policies: dict[str, Policy] = {}
+        self._manifest: dict[str, Manifest] = {}
         self._active: set[str] = set()
         self._faults: set[str] = set()
         self._frames: dict[str, bytes] = {}
         self._last_render: dict[str, float] = {}
         self._capture_lock = asyncio.Lock()
-        self.samples: list[dict] = []
-        self.recording = False
 
     async def _call(self, fn, *args):
         return await asyncio.get_running_loop().run_in_executor(self._worker, fn, *args)
@@ -110,16 +97,14 @@ class SimBackend:
             os.environ.setdefault("MUJOCO_GL", "egl")
         import mujoco
 
-        from .scene import Scene
-
-        self._scene = Scene()
-        self._renderer = mujoco.Renderer(self._scene.model, height=320, width=512)
-
-    async def camera_calibration(self, robot: str) -> tuple[list[float], list[float], float]:
-        return await self._call(self._scene.camera_calibration, robot)
+        scene = self._create_scene()
+        renderer = mujoco.Renderer(scene.model, height=self.height, width=self.width)
+        if hasattr(self, "_renderer"):
+            self._renderer.close()
+        self._scene, self._renderer = scene, renderer
 
     def _jpeg(self, robot: str) -> bytes:
-        self._renderer.update_scene(self._scene.data, camera=robot)
+        self._renderer.update_scene(self._scene.data, camera=self.shared_camera or robot)
         stream = io.BytesIO()
         Image.fromarray(self._renderer.render()).save(stream, "JPEG", quality=86)
         return stream.getvalue()
@@ -127,23 +112,34 @@ class SimBackend:
     async def _capture(self, robot: str) -> None:
         async with self._capture_lock:
             jpeg = await self._call(self._jpeg, robot)
-            self._frames[robot] = jpeg
-            self._last_render[robot] = monotonic()
-            self._fleet.frame(robot, CAMERA, jpeg)
+            for key in self._manifest if self.shared_camera else (robot,):
+                self._frames[key] = jpeg
+                self._last_render[key] = monotonic()
+                self._fleet.frame(key, CAMERA, jpeg)
 
     async def _observe(self, robot: str) -> dict:
         pose, joints = await self._call(self._scene.observe, robot)
         self._fleet.observe(robot, pose=pose, joints=joints)
         return {"pose": pose, "joints": joints}
 
+    async def _discover(self) -> None:
+        """Scenes with geometry-dependent capabilities may refresh their manifests."""
+
+    async def _load(self) -> None:
+        await self._call(self._open)
+        await self._discover()
+        for robot, manifest in self._manifest.items():
+            self._fleet.register(manifest)
+            await self._observe(robot)
+        for robot in self._manifest:
+            await self._capture(robot)
+            if self.shared_camera:
+                break
+
     async def start(self, fleet) -> None:
         self._fleet = fleet
         try:
-            await self._call(self._open)
-            for robot, manifest in self._manifest.items():
-                fleet.register(manifest)
-                await self._observe(robot)
-                await self._capture(robot)
+            await self._load()
         except BaseException:
             await self.close()
             raise
@@ -152,6 +148,9 @@ class SimBackend:
     async def _sensors(self) -> None:
         last_beat = 0.0
         while True:
+            if getattr(self._fleet, "resetting", False):
+                await asyncio.sleep(0.03)
+                continue
             if monotonic() - last_beat >= 0.5:
                 for robot, manifest in self._manifest.items():
                     self._fleet.register(manifest)
@@ -163,53 +162,6 @@ class SimBackend:
                 if self._active and monotonic() - self._last_render[robot] >= 0.12:
                     await self._capture(robot)
             await asyncio.sleep(0.03)
-
-    async def reset(self) -> None:
-        if self._active or self._manifest[ARM].mode == "teleop":
-            raise ValueError("cannot reset during motion or takeover")
-        await self._call(self._scene.reset)
-        for robot in self._manifest:
-            await self._observe(robot)
-            await self._capture(robot)
-        self._fleet.change("Virtual apartment reset")
-
-    def mode(self, mode: Mode) -> None:
-        if mode == "autonomous":
-            self.record(False)
-            self._manifest[ARM] = self._autonomous[ARM]
-        else:
-            self._manifest[ARM] = self._autonomous[ARM].model_copy(
-                update={"mode": mode, "policy": "Leader teleop · virtual"}
-            )
-        self._fleet.register(self._manifest[ARM])
-
-    def record(self, enabled: bool) -> None:
-        if enabled and self._manifest[ARM].mode != "teleop":
-            raise ValueError("take manual control first")
-        if enabled and not self.recording:
-            self.samples.clear()
-            self._started_at = monotonic()
-        self.recording = enabled
-
-    async def leader(self, dx: float, dy: float, grip: bool | None) -> None:
-        if self._manifest[ARM].mode != "teleop":
-            raise ValueError("take manual control first")
-        await self._call(self._scene.leader, dx, dy, grip)
-        sample = await self._observe(ARM)
-        if self.recording:
-            self.samples.append(
-                {"t": monotonic() - self._started_at, "dx": dx, "dy": dy, "grip": grip, **sample}
-            )
-            if len(self.samples) >= 10000:
-                self.recording = False
-        for robot in self._manifest:
-            await self._capture(robot)
-        self._fleet.change("Leader input applied")
-
-    def fault(self, robot: str) -> None:
-        if robot not in self._active:
-            raise ValueError("a running simulated action is required")
-        self._faults.add(robot)
 
     async def execute(
         self,
@@ -272,3 +224,83 @@ class SimBackend:
         if hasattr(self, "_renderer"):
             await self._call(self._renderer.close)
         self._worker.shutdown()
+
+
+class SimBackend(Simulation):
+    name = "sim"
+
+    def __init__(self, *, speed: float = 1.0, policies: tuple[Policy, ...] = ()) -> None:
+        super().__init__(speed=speed)
+        self._policies = {p.manifest.id: p for p in policies}
+        if len(self._policies) != len(policies) or self._policies.keys() - MANIFESTS.keys():
+            raise ValueError("provide at most one policy per simulated robot")
+        self._autonomous = dict(MANIFESTS)
+        for robot, policy in self._policies.items():
+            manifest = policy.manifest
+            if (
+                manifest.mode != "autonomous"
+                or manifest.cameras != [CAMERA]
+                or manifest.hardware != "MuJoCo"
+            ):
+                raise ValueError("policy must describe an autonomous MuJoCo robot with camera_3p")
+            if robot == ARM and any("desk" not in skill.zones for skill in manifest.skills):
+                raise ValueError("arm skills must reserve the desk")
+            self._autonomous[robot] = manifest
+        self._manifest = dict(self._autonomous)
+        self.samples: list[dict] = []
+        self.recording = False
+
+    def _create_scene(self):
+        from .scene import Scene
+
+        return Scene()
+
+    async def camera_calibration(self, robot: str) -> tuple[list[float], list[float], float]:
+        return await self._call(self._scene.camera_calibration, robot)
+
+    async def reset(self) -> None:
+        if self._active or self._manifest[ARM].mode == "teleop":
+            raise ValueError("cannot reset during motion or takeover")
+        await self._call(self._scene.reset)
+        for robot in self._manifest:
+            await self._observe(robot)
+            await self._capture(robot)
+        self._fleet.change("Virtual apartment reset")
+
+    def mode(self, mode: Mode) -> None:
+        if mode == "autonomous":
+            self.record(False)
+            self._manifest[ARM] = self._autonomous[ARM]
+        else:
+            self._manifest[ARM] = self._autonomous[ARM].model_copy(
+                update={"mode": mode, "policy": "Leader teleop · virtual"}
+            )
+        self._fleet.register(self._manifest[ARM])
+
+    def record(self, enabled: bool) -> None:
+        if enabled and self._manifest[ARM].mode != "teleop":
+            raise ValueError("take manual control first")
+        if enabled and not self.recording:
+            self.samples.clear()
+            self._started_at = monotonic()
+        self.recording = enabled
+
+    async def leader(self, dx: float, dy: float, grip: bool | None) -> None:
+        if self._manifest[ARM].mode != "teleop":
+            raise ValueError("take manual control first")
+        await self._call(self._scene.leader, dx, dy, grip)
+        sample = await self._observe(ARM)
+        if self.recording:
+            self.samples.append(
+                {"t": monotonic() - self._started_at, "dx": dx, "dy": dy, "grip": grip, **sample}
+            )
+            if len(self.samples) >= 10000:
+                self.recording = False
+        for robot in self._manifest:
+            await self._capture(robot)
+        self._fleet.change("Leader input applied")
+
+    def fault(self, robot: str) -> None:
+        if robot not in self._active:
+            raise ValueError("a running simulated action is required")
+        self._faults.add(robot)

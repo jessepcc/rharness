@@ -14,15 +14,21 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from PIL import Image
 
+from rharness.apartment import DEMO
 from rharness.api import create_app
-from rharness.demo import DEMO
 from rharness.fleet import Fleet
+from rharness.relay import RelayBackend
 from rharness.sim import ARM, VACUUM, SimBackend
 
 
 @pytest.fixture
-async def console():
-    fleet = Fleet(SimBackend(speed=7))
+async def console(request):
+    backend = (
+        RelayBackend(seed=7, speed=5)
+        if getattr(request, "param", None) == "relay"
+        else SimBackend(speed=7)
+    )
+    fleet = Fleet(backend)
     app = create_app(fleet)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -137,12 +143,8 @@ async def test_external_mcp_session(console):
             ).structuredContent
             await tool("cancel_skill", run_id=one["run_id"])
             assert (await until_done(client, one["run_id"]))["status"] == "cancelled"
-            example = (
-                (await asyncio.to_thread(Path("skills/rharness/SKILL.md").read_text))
-                .split("```json")[1]
-                .split("```")[0]
-            )
-            plan = json.loads(example)["plan"]
+            example = await asyncio.to_thread(Path("rharness/assets/apartment_plan.json").read_text)
+            plan = json.loads(example)
             assert type(DEMO).model_validate(plan) == DEMO
             answer = (await tool("dispatch_plan", plan=plan)).structuredContent
             event = (
@@ -177,3 +179,105 @@ async def test_simulated_policy_swap_and_incomplete_result():
         assert "without a verified completion" in run.jobs["desk_cleared"].message
     finally:
         await fleet.close()
+
+
+@pytest.mark.parametrize("console", ["relay"], indirect=True)
+async def test_relay_round_trip_and_live_mcp_goal(console):
+    client, url = console
+
+    async def relay():
+        return (await client.get("/api/state")).raise_for_status().json()["relay"]
+
+    initial = await relay()
+    src = initial["parcel"]["at"]
+    pad = initial["route"][0]["target"]
+    async with client.stream("GET", initial["camera"]) as stream:
+        assert b"Content-Type: image/jpeg" in await anext(stream.aiter_bytes())
+    async with websockets.connect(url.replace("http:", "ws:") + "/ws", max_queue=256) as ws:
+        assert json.loads(await ws.recv())["relay"] == initial
+        run = (await client.post("/api/demo")).raise_for_status().json()
+        first, second = run["tasks"]
+        assert first["status"] == "running" and second["status"] == "queued"
+        assert second["depends_on"] == [first["id"]]
+        assert (await client.post("/api/relay/shuffle", json={})).status_code == 409
+        assert (
+            await client.post("/api/relay/target", json={"destination": src})
+        ).status_code == 409
+        assert (await client.post("/api/demo")).status_code == 409
+        async with asyncio.timeout(15):
+            while True:
+                state = json.loads(await ws.recv())
+                if not state["runs"]:
+                    continue
+                a, b = state["runs"][-1]["tasks"]
+                if b["status"] == "running":
+                    assert a["status"] == "succeeded"
+                    assert state["locks"] == {"parcel": b["robot"], "workbench": b["robot"]}
+                    break
+        result = await until_done(client, run["id"])
+        assert result["status"] == "succeeded", result
+        images = [(await client.get(j["image_uri"])).content for j in result["tasks"]]
+        assert Image.open(io.BytesIO(images[0])).size == (960, 540) and images[0] != images[1]
+    end = await relay()
+    assert end["verified"] and end["parcel"]["at"] == initial["destination"]
+    assert (await client.post("/api/demo")).status_code == 409
+    assert (await client.post("/api/relay/pad", json={"station": pad, "blocked": True})).is_success
+    async with streamable_http_client(url + "/mcp", http_client=client) as (reader, writer, _):
+        async with ClientSession(reader, writer) as session:
+            await session.initialize()
+            world = (await session.call_tool("get_world_state", {})).structuredContent
+            assert world["relay"]["parcel"] == end["parcel"]
+            goal = await session.call_tool("deliver_parcel", {"destination": src})
+            assert not goal.isError, goal.content
+            answer = goal.structuredContent
+            event = await session.call_tool(
+                "wait_for_event", {"after": answer["cursor"], "timeout_s": 12}
+            )
+            assert event.structuredContent["events"]
+            returned = await until_done(client, answer["run_id"])
+            assert returned["status"] == "succeeded", returned
+            assert [t["robot"] for t in returned["tasks"]] == [second["robot"], first["robot"]]
+            assert returned["tasks"][0]["params"]["target"] != pad
+            assert (await relay())["parcel"]["at"] == src
+
+
+@pytest.mark.parametrize("console", ["relay"], indirect=True)
+async def test_relay_configuration_and_cancellation(console):
+    client, _ = console
+    original = (await client.get("/api/state")).json()["relay"]
+    pads = [s["id"] for s in original["stations"] if len(s["reachable_by"]) > 1]
+    for station in pads:
+        response = await client.post("/api/relay/pad", json={"station": station, "blocked": True})
+        assert response.is_success
+    assert response.json()["problem"] and not response.json()["route"]
+    assert (await client.post("/api/demo")).status_code == 409
+    assert (
+        await client.post("/api/relay/target", json={"destination": pads[0]})
+    ).status_code == 409
+    assert (
+        await client.post("/api/relay/pad", json={"station": "unknown", "blocked": False})
+    ).status_code == 409
+    fresh = (await client.post("/api/relay/shuffle", json={"seed": 19})).raise_for_status().json()
+    assert fresh["seed"] == 19 and fresh["stations"] != original["stations"] and fresh["route"]
+    restored = (
+        (await client.post("/api/relay/shuffle", json={"seed": original["seed"]}))
+        .raise_for_status()
+        .json()
+    )
+    assert restored == original
+    run = (await client.post("/api/demo")).raise_for_status().json()
+    first, second = run["tasks"]
+    await client.post(f"/api/runs/{run['id']}/tasks/{first['id']}/cancel")
+    done = await until_done(client, run["id"])
+    assert [j["status"] for j in done["tasks"]] == ["cancelled", "blocked"]
+    assert not (await client.get("/api/state")).json()["relay"]["verified"]
+    await client.post("/api/relay/shuffle", json={"seed": original["seed"]})
+    short = (
+        (await client.post("/api/relay/target", json={"destination": pads[0]}))
+        .raise_for_status()
+        .json()
+    )
+    assert len(short["route"]) == 1 and short["run_id"] is None
+    assert (
+        await client.post("/api/relay/pad", json={"station": pads[0], "blocked": True})
+    ).status_code == 409

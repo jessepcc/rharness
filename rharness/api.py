@@ -14,10 +14,23 @@ from pydantic import Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .contracts import Contract, Mode, Plan
-from .demo import DEMO
 from .fleet import Fleet
 from .mcp_server import create_mcp
+from .relay import RelayBackend
 from .sim import ARM, SimBackend
+
+
+class TargetInput(Contract):
+    destination: str
+
+
+class PadInput(Contract):
+    station: str
+    blocked: bool
+
+
+class ShuffleInput(Contract):
+    seed: int | None = Field(default=None, ge=0, lt=2**31)
 
 
 class ModeInput(Contract):
@@ -139,8 +152,28 @@ def create_app(fleet: Fleet, web_root: Path | None = None) -> FastAPI:
     async def dispatch(plan: Plan):
         return fleet.dispatch(plan).view()
 
+    if isinstance(fleet.backend, RelayBackend):
+        relay = fleet.backend
+
+        @app.post("/api/relay/target")
+        async def target(body: TargetInput):
+            await relay.target(body.destination)
+            return relay.telemetry()["relay"]
+
+        @app.post("/api/relay/pad")
+        async def pad(body: PadInput):
+            await relay.pad(body.station, body.blocked)
+            return relay.telemetry()["relay"]
+
+        @app.post("/api/relay/shuffle")
+        async def shuffle(body: ShuffleInput):
+            await relay.shuffle(body.seed)
+            return relay.telemetry()["relay"]
+
     @app.post("/api/demo")
     async def demo():
+        if isinstance(fleet.backend, RelayBackend):
+            return (await fleet.backend.deliver()).view()
         if controls.locked() or any(r.status == "running" for r in fleet.runs.values()):
             raise ValueError("Finish the current mission first")
         async with controls:
@@ -152,6 +185,8 @@ def create_app(fleet: Fleet, web_root: Path | None = None) -> FastAPI:
                     await fleet.backend.reset()
                 finally:
                     fleet.resetting = False
+            from .apartment import DEMO
+
             return fleet.dispatch(DEMO).view()
 
     @app.post("/api/runs/{run_id}/tasks/{task_id}/cancel")

@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from rharness.demo import DEMO
+from rharness.apartment import DEMO
 from rharness.fleet import Fleet
 from rharness.ros import CAMERA_NAME, ROBOT_IDS, RosBackend
 

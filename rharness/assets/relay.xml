@@ -1,0 +1,58 @@
+<mujoco model="parcel exchange">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.0025" integrator="implicitfast" gravity="0 0 -9.81" iterations="60"/>
+  <statistic center="0 0 .16" extent="3.3"/>
+  <visual>
+    <global offwidth="1280" offheight="720"/>
+    <quality shadowsize="1536" offsamples="4"/>
+    <headlight ambient=".43 .43 .43" diffuse=".31 .31 .31" specular=".13 .13 .13"/>
+    <map shadowclip="4"/>
+  </visual>
+  <default>
+    <geom contype="0" conaffinity="0" density="0" material="white"/>
+    <joint damping="0.8" armature=".025"/>
+    <site rgba="0 0 0 0" size=".003"/>
+  </default>
+  <asset>
+    <material name="ink" rgba=".07 .12 .17 1" specular=".32" shininess=".6"/>
+    <material name="grip" rgba=".035 .055 .068 1" specular=".13"/>
+    <material name="white" rgba=".87 .90 .91 1" specular=".23" shininess=".35"/>
+    <material name="steel" rgba=".43 .52 .58 1" specular=".56" shininess=".65"/>
+    <material name="aluminum" rgba=".69 .74 .76 1" specular=".31"/>
+    <material name="mat" rgba=".19 .26 .32 1" specular=".05"/>
+    <material name="cargo" rgba="1 .35 .035 1" specular=".17"/>
+    <material name="seal" rgba="1 .72 .28 1" specular=".21"/>
+    <texture name="floor" type="2d" builtin="checker" rgb1=".32 .39 .43" rgb2=".34 .41 .45" mark="edge" markrgb=".29 .35 .39" width="128" height="128"/>
+    <material name="floor" texture="floor" texrepeat="1.8 1.8" texuniform="true" specular=".05"/>
+  </asset>
+  <worldbody>
+    <camera name="overview" pos="0 -2.48 2.55" xyaxes="1 0 0 0 .69 .724" fovy="33"/>
+    <light pos="-2 -2.9 4.5" dir=".37 .46 -1" directional="true" diffuse=".55 .54 .51" specular=".22 .22 .19"/>
+    <light pos="2.5 0 4.2" dir="-.35 .06 -1" directional="true" diffuse=".20 .22 .25" castshadow="false"/>
+    <geom type="plane" pos="0 0 -.72" size="8 8 .1" material="floor"/>
+    <geom type="box" pos="0 0 -.085" size="1.48 .68 .055" material="ink"/>
+    <geom type="box" pos="0 0 -.026" size="1.485 .685 .026" material="aluminum" contype="1" conaffinity="1"/>
+    <geom type="box" pos="0 0 .001" size="1.45 .65 .001" material="white"/>
+    <geom type="box" pos="0 -.683 -.065" size="1.455 .004 .005" material="steel"/>
+    <geom type="box" pos="0 0 .003" size=".98 .567 .001" material="steel"/>
+    <geom type="box" pos="0 0 .005" size=".972 .559 .001" material="mat"/>
+    <geom type="box" pos="0 .625 .018" size="1.456 .02 .02" material="steel"/>
+    <geom type="box" pos="0 .625 .041" size="1.456 .008 .003" material="ink"/>
+    <geom type="box" pos="0 -.621 .006" size="1.449 .009 .005" material="steel"/>
+    <geom type="box" pos="0 -.621 .012" size="1.448 .004 .002" material="ink"/>
+    <body name="parcel" pos="0 0 0">
+      <joint name="cargo_x" type="slide" axis="1 0 0" damping=".04" armature="0"/>
+      <joint name="cargo_y" type="slide" axis="0 1 0" damping=".04" armature="0"/>
+      <joint name="cargo_z" type="slide" axis="0 0 1" damping=".04" armature="0"/>
+      <geom name="box" type="box" size=".083 .069 .066" mass=".15" material="cargo" contype="1" conaffinity="1" solref=".006 1"/>
+      <geom type="box" pos="0 0 .0665" size=".017 .0695 .001" material="seal"/>
+      <geom type="box" pos="0 -.0695 0" size=".017 .0008 .066" material="seal"/>
+      <geom type="box" pos=".049 -.070 0" size=".019 .0009 .021" material="white"/>
+      <geom type="box" pos=".049 -.071 .006" size=".013 .0005 .003" material="ink"/>
+      <geom type="box" pos=".049 -.071 -.006" size=".013 .0005 .002" material="ink"/>
+      <site name="lid" pos="0 0 .066"/>
+    </body>
+  </worldbody>
+  <equality/>
+  <actuator/>
+</mujoco>

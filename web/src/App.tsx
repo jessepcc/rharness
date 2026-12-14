@@ -1,85 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties } from 'react';
 import {
   Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, Camera, Check, ChevronDown, Circle,
   CircleAlert, Command, Cpu, Download, GitBranch, Hand, Layers3, Maximize, Play, Plug,
-  Radio, Radar, Square, Terminal, VideoOff, X,
+  Radio, Radar, Shuffle, Square, Terminal, VideoOff, X,
 } from 'lucide-react';
 import {
   demoGoal, demoTasks, displayName, post, robotName, taskLayers, taskName, useRuntime,
 } from './runtime';
 import type { Robot, Run, RuntimeEvent, RuntimeState, Task } from './runtime';
+import { Badge, CameraImage, Dot, ExpandedFeed, PanelTitle, ProgressBar } from './ui';
+import RelayDashboard from './RelayDashboard';
 
 type Action = (path: string, body?: object) => void;
 type ControlProps = { perform: Action; disabled: boolean };
 
-function Dot({ tone = 'neutral' }: { tone?: string }) {
-  return <span className={`dot ${tone}`} aria-hidden="true" />;
-}
-
-function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: string }) {
-  return <span className={`badge ${tone}`}><Dot tone={tone} />{children}</span>;
-}
-
-function PanelTitle({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
-  return (
-    <header className="panel-header">
-      <div className="panel-heading"><span className="panel-icon">{icon}</span><h2>{title}</h2></div>
-      {children}
-    </header>
-  );
-}
-
 function RobotIcon({ id, size = 16 }: { id: string; size?: number }) {
   return id === 'vacuum_01' ? <Radar size={size} /> : <Box size={size} />;
-}
-
-function CameraImage({ url, alt }: { url: string; alt: string }) {
-  const [failed, setFailed] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-  const attempt = useRef(0);
-
-  useEffect(() => {
-    if (!failed) return;
-    const retry = window.setTimeout(() => {
-      attempt.current += 1;
-      setFailed(false);
-    }, 2500);
-    return () => window.clearTimeout(retry);
-  }, [failed]);
-
-  return (
-    <>
-      {(!loaded || failed) && (
-        <span className="feed-placeholder"><VideoOff size={20} /><span>{failed ? 'Reconnecting to camera' : 'Connecting to camera'}</span></span>
-      )}
-      {!failed && (
-        <img
-          className="camera-image"
-          src={attempt.current ? `${url}?retry=${attempt.current}` : url}
-          alt={alt}
-          onLoad={() => setLoaded(true)}
-          onError={() => { setLoaded(false); setFailed(true); }}
-        />
-      )}
-    </>
-  );
-}
-
-function ExpandedFeed({ url, label, close }: { url: string; label: string; close: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
-
-  return (
-    <dialog ref={dialog} className="feed-dialog" onCancel={close} aria-label={label}>
-      <header><h2>{label}</h2><button className="icon-button" type="button" onClick={close} aria-label="Close expanded camera"><X size={20} /></button></header>
-      <div className="feed-frame"><CameraImage url={url} alt={label} /></div>
-    </dialog>
-  );
 }
 
 function Feed({ robot, camera }: { robot: Robot; camera: string }) {
@@ -142,15 +79,6 @@ const runStatus: Record<Run['status'], { title: string; tone: string }> = {
   failed: { title: 'Failed', tone: 'negative' },
   cancelled: { title: 'Cancelled', tone: 'neutral' },
 };
-
-function ProgressBar({ progress, label }: { progress: number; label: string }) {
-  const percentage = Math.round(Math.min(1, Math.max(0, progress)) * 100);
-  return (
-    <div className="progress-bar" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentage}>
-      <span style={{ width: `${percentage}%` }} />
-    </div>
-  );
-}
 
 function resultLink(uri: string | null) {
   if (!uri) return null;
@@ -315,15 +243,15 @@ function ArmControls({ robot, running, disabled, perform }: { robot: Robot; runn
   );
 }
 
-function RobotCard({ robot, sim, running, quarantined, disabled, perform }: { robot: Robot; sim: boolean; running: boolean; quarantined: boolean } & ControlProps) {
+function RobotCard({ robot, backend, running, quarantined, disabled, perform }: { robot: Robot; backend?: RuntimeState['backend']; running: boolean; quarantined: boolean } & ControlProps) {
   const axes = ['X', 'Y', 'Yaw'];
   const joints = Object.entries(robot.joints);
 
   return (
     <article className="robot-card">
       <div className="robot-card-header">
-        <span className="robot-icon"><RobotIcon id={robot.id} size={19} /></span>
-        <div><h3>{robotName(robot.id)}</h3><code>{robot.id}</code></div>
+        <span className="robot-icon">{backend === 'relay' ? <Box size={19} /> : <RobotIcon id={robot.id} size={19} />}</span>
+        <div><h3>{backend === 'relay' ? displayName(robot.id) : robotName(robot.id)}</h3><code>{robot.id}</code></div>
         <Badge tone={quarantined ? 'negative' : robot.online ? 'positive' : 'neutral'}>{quarantined ? 'Quarantined' : robot.online ? 'Online' : 'Offline'}</Badge>
       </div>
       <dl className="robot-facts">
@@ -348,7 +276,7 @@ function RobotCard({ robot, sim, running, quarantined, disabled, perform }: { ro
           <ul>{robot.skills.map((skill) => <li key={skill.name}><code>{skill.name}</code><span>{skill.description}</span></li>)}</ul>
         </details>
       )}
-      {sim && robot.id === 'arm_01' && <ArmControls robot={robot} running={running} perform={perform} disabled={disabled || !robot.online || quarantined} />}
+      {backend === 'sim' && robot.id === 'arm_01' && <ArmControls robot={robot} running={running} perform={perform} disabled={disabled || !robot.online || quarantined} />}
     </article>
   );
 }
@@ -357,12 +285,12 @@ function Fleet({ state, disabled, perform }: { state?: RuntimeState } & ControlP
   const robots = state?.robots ?? [];
   const online = robots.filter((robot) => robot.online).length;
   return (
-    <section className="panel fleet" aria-label="S1 robot controllers" id="fleet">
+    <section className="panel fleet" aria-label={state?.backend === 'relay' ? 'Robot controllers' : 'S1 robot controllers'} id="fleet">
       <PanelTitle icon={<Activity size={17} />} title="Robot controllers">
-        <span className="panel-meta">{state && <span className="online-count">{online} / {robots.length} online</span>}<span className="system-label">S1</span></span>
+        <span className="panel-meta">{state && <span className="online-count">{online} / {robots.length} online</span>}{state?.backend !== 'relay' && <span className="system-label">S1</span>}</span>
       </PanelTitle>
       <div className="robot-grid">
-        {robots.map((robot) => <RobotCard key={robot.id} robot={robot} running={!!state?.runs.some(run => run.tasks.some(task => task.robot === robot.id && task.status === 'running'))} sim={state?.backend === 'sim'} quarantined={Boolean(state?.quarantine?.[robot.id])} disabled={disabled} perform={perform} />)}
+        {robots.map((robot) => <RobotCard key={robot.id} robot={robot} running={!!state?.runs.some(run => run.tasks.some(task => task.robot === robot.id && task.status === 'running'))} backend={state?.backend} quarantined={Boolean(state?.quarantine?.[robot.id])} disabled={disabled} perform={perform} />)}
         {!robots.length && <div className="empty"><Plug size={22} />{state ? 'No robot controllers registered' : 'Waiting for robot controllers…'}</div>}
       </div>
     </section>
@@ -397,8 +325,8 @@ function Zones({ state }: { state?: RuntimeState }) {
 
 function Runtime({ state }: { state?: RuntimeState }) {
   return (
-    <section className="panel runtime" aria-label="S2 planning runtime" id="runtime">
-      <PanelTitle icon={<Cpu size={17} />} title="Planning runtime"><span className="system-label">S2</span></PanelTitle>
+    <section className="panel runtime" aria-label={state?.backend === 'relay' ? 'Planning runtime' : 'S2 planning runtime'} id="runtime">
+      <PanelTitle icon={<Cpu size={17} />} title="Planning runtime">{state?.backend !== 'relay' && <span className="system-label">S2</span>}</PanelTitle>
       {state ? (
         <dl className="runtime-facts">
           <div><dt>Agent / model</dt><dd><code>{state.agent.name}</code></dd></div>
@@ -467,7 +395,8 @@ export default function App() {
   const active = state?.runs.some(({ status }) => status === 'running');
   const manual = state?.robots.some((robot) => robot.mode === 'teleop');
   const quarantine = Object.entries(state?.quarantine ?? {});
-  const demoReady = ['arm_01', 'vacuum_01'].every((id) => state?.robots.some((robot) => robot.id === id && robot.online && robot.hardware === 'MuJoCo' && !state.quarantine?.[id]));
+  const isRelay = state?.backend === 'relay';
+  const demoReady = !isRelay && ['arm_01', 'vacuum_01'].every((id) => state?.robots.some((robot) => robot.id === id && robot.online && robot.hardware === 'MuJoCo' && !state.quarantine?.[id]));
   const showDemo = state?.backend === 'sim' || (state?.backend === 'ros' && demoReady);
   const disabled = pending || connection === 'offline' || connection === 'connecting';
   const connectionLabel = { connecting: 'Connecting', live: 'Connected', polling: 'Polling', offline: 'Disconnected' }[connection];
@@ -504,7 +433,7 @@ export default function App() {
             <a href="#events" aria-current={section === '#events' ? 'location' : undefined}>Event trace</a>
           </nav>
           <div className="topbar-status">
-            {state && <span className="environment"><Box size={14} />{state.backend === 'sim' ? 'Simulation' : 'ROS 2'}</span>}
+            {state && <span className="environment"><Box size={14} />{state.backend === 'ros' ? 'ROS 2' : 'Simulation'}</span>}
             <span className="connection" role="status"><Dot tone={connection === 'live' ? 'positive' : connection === 'offline' ? 'negative' : 'warning'} />{connectionLabel}</span>
           </div>
         </div>
@@ -512,11 +441,16 @@ export default function App() {
       <main className="page" id="overview">
         <div className="page-heading">
           <div>
-            <p className="workspace-label"><Command size={14} /> {state?.backend === 'ros' ? 'ROS 2 workcell' : 'Simulation workcell'}</p>
-            <h1>Robot operations</h1>
+            <p className="workspace-label"><Command size={14} /> {state?.backend === 'ros' ? 'ROS 2 workcell' : 'Simulation workcell'}{state?.relay && ` · Seed ${state.relay.seed}`}</p>
+            <h1>{isRelay ? 'Parcel relay' : 'Robot operations'}</h1>
           </div>
           <div className="page-actions">
-            {run?.status === 'running' && <button className="button danger" type="button" disabled={disabled} onClick={() => perform(`/api/runs/${encodeURIComponent(run.id)}/cancel`)}><Square size={14} /> Cancel mission</button>}
+            {isRelay && (
+              <button className="button secondary relay-shuffle" type="button" disabled={disabled || active || !state?.relay} onClick={() => perform('/api/relay/shuffle', {})}>
+                <Shuffle size={16} /> Shuffle scene
+              </button>
+            )}
+            {!isRelay && run?.status === 'running' && <button className="button danger" type="button" disabled={disabled} onClick={() => perform(`/api/runs/${encodeURIComponent(run.id)}/cancel`)}><Square size={14} /> Cancel mission</button>}
             {showDemo && (
               <button className="button primary" type="button" disabled={disabled || active || manual || !demoReady} title={manual ? 'Resume autonomy before starting the demo' : undefined} onClick={() => { setSelectedRun(''); perform('/api/demo'); }}>
                 <Play size={15} /> Start demo
@@ -531,12 +465,17 @@ export default function App() {
             <div><strong>Robot quarantine active</strong><span>{quarantine.map(([robot, zones]) => zones.length ? `${robot} · ${zones.map(displayName).join(', ')}` : robot).join(' / ')}</span></div>
           </div>
         )}
-        <div className="dashboard-grid">
-          <Cameras state={state} />
-          <div className="mission-stack">
-            <Mission state={state} run={run} selected={selectedRun} chooseRun={setSelectedRun} showDemo={showDemo} disabled={disabled} perform={perform} />
-            <Zones state={state} />
-          </div>
+        {isRelay && state?.relay && <RelayDashboard state={state} relay={state.relay} disabled={disabled} perform={perform} />}
+        <div className={`dashboard-grid${isRelay ? ' relay-details' : ''}`}>
+          {!isRelay && (
+            <>
+              <Cameras state={state} />
+              <div className="mission-stack">
+                <Mission state={state} run={run} selected={selectedRun} chooseRun={setSelectedRun} showDemo={showDemo} disabled={disabled} perform={perform} />
+                <Zones state={state} />
+              </div>
+            </>
+          )}
           <Fleet state={state} disabled={disabled} perform={perform} />
           <Runtime state={state} />
         </div>

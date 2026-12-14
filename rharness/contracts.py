@@ -30,6 +30,7 @@ class Skill(Contract):
     params_schema: dict[str, JsonValue]
     zones: list[Name]
     zone_param: Name | None = None
+    effect: Literal["relocate"] | None = None
 
     @model_validator(mode="after")
     def check(self) -> Self:

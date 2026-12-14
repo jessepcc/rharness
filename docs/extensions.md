@@ -1,6 +1,6 @@
 # Extension points
 
-## Local virtual policy
+## Apartment policy
 
 A policy pairs one registered manifest with a synchronous iterator. Its steps run on the scene worker. Yield a progress fraction and a short status at each step. Verify the task before yielding a final fraction of 1.0. Raise `ValueError` for a controlled failure. Unexpected exceptions cause quarantine because the scheduler cannot confirm the stop.
 
@@ -27,7 +27,7 @@ backend = SimBackend(policies=(Policy(manifest, check_then_sort),))
 uvicorn.run(create_app(Fleet(backend)), host="127.0.0.1", port=8000)
 ```
 
-The built-in local adapter supplies a scene with exactly two bodies. Keep each step short so the other robot can advance. An out-of-process policy can use the ROS action instead. Long blocking work on the scene thread can delay both robots.
+The apartment adapter supplies a scene with exactly two bodies. Keep each step short so the other robot can advance. An out-of-process policy can use the ROS action instead. Long blocking work on the scene thread can delay both robots.
 
 ## New transport
 

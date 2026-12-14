@@ -4,6 +4,7 @@ from mcp.server.fastmcp import FastMCP, Image
 
 from .contracts import Plan, Task
 from .fleet import Fleet
+from .relay import RelayBackend
 
 
 def create_mcp(fleet: Fleet) -> FastMCP:
@@ -65,5 +66,15 @@ def create_mcp(fleet: Fleet) -> FastMCP:
         """Return the current JPEG as MCP image content for visual verification."""
         fleet.emit("tool", f"get_snapshot · {robot} / {camera}")
         return Image(data=fleet.snapshot(robot, camera), format="jpeg")
+
+    if isinstance(fleet.backend, RelayBackend):
+        relay = fleet.backend
+
+        @tool
+        async def deliver_parcel(destination: str) -> dict[str, object]:
+            """Deliver the single parcel to a station ID from get_world_state. Routes use live reach."""
+            fleet.emit("tool", f"deliver_parcel · {destination}")
+            run = await relay.deliver(destination)
+            return {"run_id": run.id, "cursor": fleet.cursor, "status": run.status}
 
     return server

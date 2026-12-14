@@ -30,6 +30,7 @@ export interface Task {
   progress: number;
   message: string;
   image_uri: string | null;
+  params?: Record<string, unknown>;
 }
 
 export interface Run {
@@ -46,8 +47,35 @@ export interface RuntimeEvent {
   message: string;
 }
 
+export interface RelayStation {
+  id: string;
+  label: string;
+  blocked: boolean;
+  reachable_by: string[];
+  xyz: number[];
+}
+
+export interface RelayLeg {
+  robot: string;
+  skill: string;
+  source: string;
+  target: string;
+}
+
+export interface RelayState {
+  seed: number;
+  camera: string;
+  parcel: { name: string; at: string | null; held_by: string | null; xyz: number[] };
+  stations: RelayStation[];
+  destination: string;
+  route: RelayLeg[];
+  problem: string | null;
+  verified: boolean;
+  run_id: string | null;
+}
+
 export interface RuntimeState {
-  backend: 'sim' | 'ros';
+  backend: 'sim' | 'ros' | 'relay';
   revision: number;
   agent: { name: string; tools: string[]; namespaces: string[] };
   robots: Robot[];
@@ -55,6 +83,7 @@ export interface RuntimeState {
   locks: Record<string, string>;
   quarantine: Record<string, string[]>;
   events: RuntimeEvent[];
+  relay?: RelayState;
 }
 
 export function useRuntime() {
