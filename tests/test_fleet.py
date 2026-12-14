@@ -248,6 +248,16 @@ async def test_cancel_immediately_never_sends_goal(fleet):
     assert not fleet.resources()[0] and fleet.backend.calls.empty()
 
 
+async def test_shutdown_wakes_event_waiters_and_stops_admission(fleet):
+    waiting = asyncio.create_task(fleet.wait_for_event(fleet.cursor, 30))
+    await asyncio.sleep(0)
+    fleet.begin_shutdown()
+    update = await asyncio.wait_for(waiting, timeout=1)
+    assert update["events"][-1]["kind"] == "server"
+    with pytest.raises(ValueError, match="shutdown"):
+        fleet.dispatch(single())
+
+
 async def test_uncertain_cancel_reports_failure_and_keeps_reservation(fleet):
     run = fleet.dispatch(single())
     await fleet.backend.started()

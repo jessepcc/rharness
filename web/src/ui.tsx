@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { VideoOff, X } from 'lucide-react';
 
@@ -19,19 +19,34 @@ export function PanelTitle({ icon, title, children }: { icon: ReactNode; title: 
   );
 }
 
+export const CameraConnected = createContext(true);
+
 export function CameraImage({ url, alt }: { url: string; alt: string }) {
+  const connected = useContext(CameraConnected);
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const attempt = useRef(0);
 
   useEffect(() => {
+    // Chrome can reuse the final MJPEG frame after a graceful EOF without
+    // firing an image error. Reconnect with a fresh URL on the next session.
+    if (!connected) {
+      attempt.current += 1;
+      setLoaded(false);
+      setFailed(false);
+      return;
+    }
     if (!failed) return;
     const retry = window.setTimeout(() => {
       attempt.current += 1;
       setFailed(false);
     }, 2500);
     return () => window.clearTimeout(retry);
-  }, [failed]);
+  }, [connected, failed]);
+
+  if (!connected) {
+    return <span className="feed-placeholder"><VideoOff size={20} />Camera offline</span>;
+  }
 
   return (
     <>

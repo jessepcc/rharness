@@ -9,7 +9,7 @@ import {
   demoGoal, demoTasks, displayName, post, robotName, taskLayers, taskName, useRuntime,
 } from './runtime';
 import type { Robot, Run, RuntimeEvent, RuntimeState, Task } from './runtime';
-import { Badge, CameraImage, Dot, ExpandedFeed, PanelTitle, ProgressBar } from './ui';
+import { Badge, CameraConnected, CameraImage, Dot, ExpandedFeed, PanelTitle, ProgressBar } from './ui';
 import RelayDashboard from './RelayDashboard';
 
 type Action = (path: string, body?: object) => void;
@@ -423,7 +423,7 @@ export default function App() {
   };
 
   return (
-    <>
+    <CameraConnected.Provider value={connection !== 'offline'}>
       <header className="topbar">
         <div className="topbar-inner">
           <a className="brand" href="#overview"><img src="/mark.svg" width="34" height="34" alt="" /><span>rharness</span></a>
@@ -486,6 +486,6 @@ export default function App() {
           <CircleAlert size={18} /><span>{error}</span><button className="icon-button" type="button" onClick={() => setError('')} aria-label="Dismiss error"><X size={16} /></button>
         </div>
       )}
-    </>
+    </CameraConnected.Provider>
   );
 }

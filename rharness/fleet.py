@@ -84,15 +84,21 @@ class Fleet(Board):
         self.runs: dict[str, Run] = {}
         self.quarantine: dict[str, tuple[str, ...]] = {}
         self._monitor: asyncio.Task | None = None
-        self._closing = False
+        self.closing = False
         self.resetting = False
 
     async def start(self) -> None:
         await self.backend.start(self)
         self._monitor = asyncio.create_task(self._supervise())
 
+    def begin_shutdown(self) -> None:
+        """Stop admission and wake long-lived clients before the server drains."""
+        if not self.closing:
+            self.closing = True
+            self.emit("server", "Server shutting down", wake=True)
+
     async def close(self) -> None:
-        self._closing = True
+        self.begin_shutdown()
         for run in self.runs.values():
             self.cancel(run.id)
         workers = [j.worker for j in self._jobs() if j.worker and not j.worker.done()]
@@ -128,7 +134,7 @@ class Fleet(Board):
             self._schedule()
 
     def dispatch(self, plan: Plan) -> Run:
-        if self._closing or self.resetting:
+        if self.closing or self.resetting:
             raise ValueError("fleet unavailable during shutdown or scene reset")
         if sum(r.status == "running" for r in self.runs.values()) >= 8:
             raise ValueError("too many active missions")
@@ -157,7 +163,7 @@ class Fleet(Board):
 
     def _schedule(self) -> None:
         """No await inside admission. One event loop owns all reservations."""
-        if self._closing:
+        if self.closing:
             return
         busy, locks = self.resources()
         for run in self.runs.values():

@@ -3,7 +3,9 @@
 import asyncio
 import io
 import json
+import signal
 import socket
+import sys
 from pathlib import Path
 
 import httpx
@@ -55,6 +57,46 @@ async def until_done(client, run_id):
             if run["status"] != "running":
                 return run
             await asyncio.sleep(0.05)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX interrupt handling")
+async def test_cli_shutdown_and_restart_with_live_camera(unused_tcp_port):
+    url = f"http://127.0.0.1:{unused_tcp_port}"
+    for _ in range(2):
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "rharness",
+            "--port",
+            str(unused_tcp_port),
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            async with httpx.AsyncClient(base_url=url, trust_env=False) as client:
+                async with asyncio.timeout(30):
+                    while True:
+                        if process.returncode is not None:
+                            pytest.fail((await process.stderr.read()).decode())
+                        try:
+                            state = (await client.get("/api/state")).raise_for_status().json()
+                            break
+                        except httpx.ConnectError:
+                            await asyncio.sleep(0.05)
+                async with (
+                    client.stream("GET", state["relay"]["camera"]) as stream,
+                    websockets.connect(url.replace("http:", "ws:") + "/ws") as ws,
+                ):
+                    assert json.loads(await ws.recv())["robots"] == state["robots"]
+                    chunks = stream.aiter_bytes()
+                    assert b"image/jpeg" in await anext(chunks)
+                    process.send_signal(signal.SIGINT)
+                    _, log = await asyncio.wait_for(process.communicate(), timeout=8)
+                    assert process.returncode == 0, log.decode()
+                    assert b"Application shutdown complete" in log and b"ERROR" not in log
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
 
 
 async def test_live_dashboard_and_replay(console):
@@ -230,11 +272,21 @@ async def test_relay_round_trip_and_live_mcp_goal(console):
             goal = await session.call_tool("deliver_parcel", {"destination": src})
             assert not goal.isError, goal.content
             answer = goal.structuredContent
-            event = await session.call_tool(
-                "wait_for_event", {"after": answer["cursor"], "timeout_s": 12}
-            )
-            assert event.structuredContent["events"]
-            returned = await until_done(client, answer["run_id"])
+            cursor = answer["cursor"]
+            async with asyncio.timeout(30):
+                while True:
+                    event = await session.call_tool(
+                        "wait_for_event", {"after": cursor, "timeout_s": 12}
+                    )
+                    update = event.structuredContent
+                    assert update["events"] and update["cursor"] > cursor
+                    cursor = update["cursor"]
+                    returned = next(
+                        r for r in update["world"]["runs"] if r["id"] == answer["run_id"]
+                    )
+                    if returned["status"] != "running":
+                        break
+            assert update["world"]["relay"]["verified"]
             assert returned["status"] == "succeeded", returned
             assert [t["robot"] for t in returned["tasks"]] == [second["robot"], first["robot"]]
             assert returned["tasks"][0]["params"]["target"] != pad

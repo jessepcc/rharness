@@ -92,7 +92,7 @@ def create_app(fleet: Fleet, web_root: Path | None = None) -> FastAPI:
             return
         await ws.accept()
         try:
-            while True:
+            while not fleet.closing:
                 revision = fleet.revision
                 await ws.send_json(fleet.state())
                 # Send at most 10 snapshots/s. Periodic idle snapshots also detect lost clients.
@@ -119,7 +119,7 @@ def create_app(fleet: Fleet, web_root: Path | None = None) -> FastAPI:
             raise HTTPException(404)
 
         async def frames():
-            while True:
+            while not fleet.closing:
                 try:
                     jpeg = fleet.snapshot(robot, camera)
                 except ValueError:

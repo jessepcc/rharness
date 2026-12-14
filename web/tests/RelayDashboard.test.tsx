@@ -38,6 +38,7 @@ function provide(observation: Partial<RelayState> = {}, runs: Run[] = []) {
     agent: { name: 'Workcell planner', tools: ['observe_workcell', 'plan_delivery'], namespaces: ['/loader_five', '/courier_east'] },
   };
   vi.mocked(useRuntime).mockReturnValue({ state, connection: 'live' });
+  return state;
 }
 
 function task(leg: RelayLeg, index: number, status: Task['status'], progress: number): Task {
@@ -57,6 +58,21 @@ beforeEach(() => { vi.mocked(post).mockReset().mockResolvedValue(undefined); });
 afterEach(cleanup);
 
 describe('parcel relay console', () => {
+  it('reopens the camera after the server reconnects at the same URL', () => {
+    const state = provide();
+    const { rerender } = render(<App />);
+    const previous = screen.getByRole('img', { name: 'Live workcell camera' });
+    fireEvent.load(previous);
+    vi.mocked(useRuntime).mockReturnValue({ state, connection: 'offline' });
+    rerender(<App />);
+    expect(screen.queryByRole('img', { name: 'Live workcell camera' })).toBeNull();
+    provide();
+    rerender(<App />);
+    const current = screen.getByRole('img', { name: 'Live workcell camera' });
+    expect(current).not.toBe(previous);
+    expect(current.getAttribute('src')).toBe(`${relay.camera}?retry=1`);
+  });
+
   it('shows one workcell camera and the route supplied by observation', async () => {
     provide();
     render(<App />);
