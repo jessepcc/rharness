@@ -4,7 +4,9 @@ The ROS profile runs the MuJoCo apartment in a separate process. The harness sub
 
 ## Build and launch
 
-Use Ubuntu 24.04 with ROS 2 Jazzy and Python 3.12. With the Jazzy apt repository configured, install the dependencies and build from the repository root.
+Use Ubuntu 24.04 with ROS 2 Jazzy and Python 3.12. Configure the Jazzy apt repository first. [ROS 2 Jazzy installation guide](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html)
+
+Install the dependencies and build from the repository root.
 
 ```bash
 sudo apt-get install python3-venv python3-colcon-common-extensions \
@@ -29,6 +31,7 @@ source /opt/ros/jazzy/setup.bash
 source .venv/bin/activate
 source ros2/install/setup.bash
 export ROS_DOMAIN_ID=81 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+make web
 python -m rharness --backend ros
 ```
 

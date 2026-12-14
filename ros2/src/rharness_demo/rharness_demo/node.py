@@ -76,13 +76,17 @@ class DemoNode(Node):
             self._info_pubs[robot] = self.create_publisher(
                 CameraInfo, f"/{robot}/{CAMERA_NAME}/camera_info", qos_profile_sensor_data
             )
-            self._servers.append(ActionServer(
-                self, ExecuteSkill, f"/{robot}/execute_skill",
-                execute_callback=partial(self._execute, robot),
-                goal_callback=partial(self._admit, robot),
-                cancel_callback=lambda _: CancelResponse.ACCEPT,
-                callback_group=self._action_group,
-            ))
+            self._servers.append(
+                ActionServer(
+                    self,
+                    ExecuteSkill,
+                    f"/{robot}/execute_skill",
+                    execute_callback=partial(self._execute, robot),
+                    goal_callback=partial(self._admit, robot),
+                    cancel_callback=lambda _: CancelResponse.ACCEPT,
+                    callback_group=self._action_group,
+                )
+            )
         self.create_timer(0.05, self._publish_state)
 
     async def start(self):
@@ -122,7 +126,10 @@ class DemoNode(Node):
             rgb = frame.convert("RGB")
         width, height = rgb.size
         image = Image(
-            height=height, width=width, encoding="rgb8", step=width * 3,
+            height=height,
+            width=width,
+            encoding="rgb8",
+            step=width * 3,
             data=array("B", rgb.tobytes()),
         )
         image.header.stamp = self._stamp
@@ -131,7 +138,10 @@ class DemoNode(Node):
         focal = height / (2 * math.tan(math.radians(fov) / 2))
         cx, cy = (width - 1) / 2, (height - 1) / 2
         info = CameraInfo(
-            header=image.header, height=height, width=width, distortion_model="plumb_bob",
+            header=image.header,
+            height=height,
+            width=width,
+            distortion_model="plumb_bob",
             d=[0.0] * 5,
             k=[focal, 0.0, cx, 0.0, focal, cy, 0.0, 0.0, 1.0],
             r=[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
@@ -220,8 +230,12 @@ class DemoNode(Node):
             if cancel.is_set():
                 return Result(success=False, summary="Cancelled before simulation started"), False
             result = await self._sim.execute(
-                robot, goal.skill_name, json.loads(goal.params_json),
-                goal.timeout_s, feedback, cancel,
+                robot,
+                goal.skill_name,
+                json.loads(goal.params_json),
+                goal.timeout_s,
+                feedback,
+                cancel,
             )
             return result, timed_out
         finally:
@@ -267,7 +281,9 @@ class DemoNode(Node):
             else:
                 handle.abort()
             return ExecuteSkill.Result(
-                success=result.success, summary=result.summary, image_uri=result.image_uri or "",
+                success=result.success,
+                summary=result.summary,
+                image_uri=result.image_uri or "",
             )
         except Exception as error:
             self.get_logger().error(f"{robot} simulated skill failed: {error}")

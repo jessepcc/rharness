@@ -6,12 +6,27 @@ import asyncio
 import io
 import os
 import sys
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from time import monotonic
+from typing import TYPE_CHECKING
 
 from PIL import Image
 
 from .contracts import Feedback, Manifest, Mode, Result, Skill
+
+if TYPE_CHECKING:
+    from .scene import Scene
+
+
+@dataclass(frozen=True)
+class Policy:
+    """An in-process S1 replacement. The iterator runs on the scene thread."""
+
+    manifest: Manifest
+    plan: Callable[[Scene, str, dict], Iterator[tuple[float, str]]]
+
 
 ARM, VACUUM = "arm_01", "vacuum_01"
 CAMERA = "camera_3p"
@@ -56,13 +71,28 @@ MANIFESTS = {
 class SimBackend:
     name = "sim"
 
-    def __init__(self, *, speed: float = 1.0) -> None:
+    def __init__(self, *, speed: float = 1.0, policies: tuple[Policy, ...] = ()) -> None:
         if not 0.1 <= speed <= 50:
             raise ValueError("speed must be between 0.1 and 50")
         self.speed = speed
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scene")
         self._pulse: asyncio.Task | None = None
-        self._manifest = dict(MANIFESTS)
+        self._policies = {p.manifest.id: p for p in policies}
+        if len(self._policies) != len(policies) or self._policies.keys() - MANIFESTS.keys():
+            raise ValueError("provide at most one policy per simulated robot")
+        self._autonomous = dict(MANIFESTS)
+        for robot, policy in self._policies.items():
+            manifest = policy.manifest
+            if (
+                manifest.mode != "autonomous"
+                or manifest.cameras != [CAMERA]
+                or manifest.hardware != "MuJoCo"
+            ):
+                raise ValueError("policy must describe an autonomous MuJoCo robot with camera_3p")
+            if robot == ARM and any("desk" not in skill.zones for skill in manifest.skills):
+                raise ValueError("arm skills must reserve the desk")
+            self._autonomous[robot] = manifest
+        self._manifest = dict(self._autonomous)
         self._active: set[str] = set()
         self._faults: set[str] = set()
         self._frames: dict[str, bytes] = {}
@@ -129,8 +159,8 @@ class SimBackend:
                         await self._observe(robot)
                         self._fleet.frame(robot, CAMERA, self._frames[robot])
                 last_beat = monotonic()
-            for robot in tuple(self._active):
-                if monotonic() - self._last_render[robot] >= 0.12:
+            for robot in self._manifest:
+                if self._active and monotonic() - self._last_render[robot] >= 0.12:
                     await self._capture(robot)
             await asyncio.sleep(0.03)
 
@@ -146,9 +176,9 @@ class SimBackend:
     def mode(self, mode: Mode) -> None:
         if mode == "autonomous":
             self.record(False)
-            self._manifest[ARM] = MANIFESTS[ARM]
+            self._manifest[ARM] = self._autonomous[ARM]
         else:
-            self._manifest[ARM] = MANIFESTS[ARM].model_copy(
+            self._manifest[ARM] = self._autonomous[ARM].model_copy(
                 update={"mode": mode, "policy": "Leader teleop · virtual"}
             )
         self._fleet.register(self._manifest[ARM])
@@ -172,7 +202,8 @@ class SimBackend:
             )
             if len(self.samples) >= 10000:
                 self.recording = False
-        await self._capture(ARM)
+        for robot in self._manifest:
+            await self._capture(robot)
         self._fleet.change("Leader input applied")
 
     def fault(self, robot: str) -> None:
@@ -194,7 +225,11 @@ class SimBackend:
         self._manifest[robot].skill(skill).resolve(params)
         self._active.add(robot)
         try:
-            steps = await self._call(self._scene.plan, robot, skill, params)
+            if policy := self._policies.get(robot):
+                steps = await self._call(policy.plan, self._scene, skill, params)
+            else:
+                steps = await self._call(self._scene.plan, robot, skill, params)
+            last_step = None
             start = target = monotonic()
             while True:
                 if cancel.is_set():
@@ -211,18 +246,16 @@ class SimBackend:
                 step = await self._call(next, steps, None)
                 if step is None:
                     break
+                last_step = step
                 feedback(*step)
                 await self._observe(robot)
                 target += 0.05 / self.speed
                 await asyncio.sleep(max(0, target - monotonic()))
             await self._observe(robot)
             await self._capture(robot)
-            message = (
-                "Block positions verified"
-                if robot == ARM
-                else f"{params['room']} coverage verified"
-            )
-            return Result(success=True, summary=message)
+            if not last_step or last_step[0] != 1.0:
+                raise ValueError("Policy ended without a verified completion step")
+            return Result(success=True, summary=last_step[1])
         except ValueError as exc:
             await self._call(self._scene.stop, robot)
             await self._observe(robot)

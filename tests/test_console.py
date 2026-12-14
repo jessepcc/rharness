@@ -57,7 +57,7 @@ async def test_live_dashboard_and_replay(console):
     assert attack.status_code == 403
     assert (await client.post("/api/robots/arm_01/leader", json={"dx": 0.01})).status_code == 409
     assert (await client.post("/api/robots/arm_01/leader", json={"dx": 1})).status_code == 422
-    async with websockets.connect(url.replace("http:", "ws:") + "/ws") as ws:
+    async with websockets.connect(url.replace("http:", "ws:") + "/ws", max_queue=256) as ws:
         state = json.loads(await ws.recv())
         assert [robot["id"] for robot in state["robots"]] == [ARM, VACUUM]
         assert all(r["joints"] for r in state["robots"])
@@ -151,3 +151,29 @@ async def test_external_mcp_session(console):
             assert event["events"] and event["cursor"] > answer["cursor"]
             result = await until_done(client, answer["run_id"])
             assert result["status"] == "succeeded", result
+
+
+async def test_simulated_policy_swap_and_incomplete_result():
+    from rharness.sim import MANIFESTS, Policy
+
+    def observe_only(scene, skill, params):
+        assert skill == "sort_blocks" and params == {}
+        assert scene.observe(ARM)[1]
+        yield 0.4, "Awaiting verification"
+
+    manifest = MANIFESTS[ARM].model_copy(update={"policy": "Inspection only"})
+    backend = SimBackend(policies=(Policy(manifest, observe_only),))
+    fleet = Fleet(backend)
+    await fleet.start()
+    try:
+        backend.mode("teleop")
+        backend.mode("autonomous")
+        assert fleet.robots[ARM].manifest.policy == "Inspection only"
+        run = fleet.dispatch(type(DEMO)(goal="Test override", tasks=[DEMO.tasks[0]]))
+        async with asyncio.timeout(5):
+            while run.status == "running":
+                await fleet.wait_for_update(fleet.revision)
+        assert run.status == "failed"
+        assert "without a verified completion" in run.jobs["desk_cleared"].message
+    finally:
+        await fleet.close()

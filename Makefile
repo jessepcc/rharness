@@ -21,8 +21,9 @@ test: setup
 	$(PY) -m pytest
 
 check: setup web
-	.venv/bin/ruff check rharness tests
-	.venv/bin/ruff format --check rharness tests
+	npm --prefix web test
+	.venv/bin/ruff check rharness tests ros2/src
+	.venv/bin/ruff format --check rharness tests ros2/src
 	$(PY) -m pytest --cov=rharness --cov-report=term-missing
 
 ros: web

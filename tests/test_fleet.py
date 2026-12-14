@@ -246,3 +246,14 @@ async def test_cancel_immediately_never_sends_goal(fleet):
     await asyncio.sleep(0)
     assert run.status == "cancelled"
     assert not fleet.resources()[0] and fleet.backend.calls.empty()
+
+
+async def test_uncertain_cancel_reports_failure_and_keeps_reservation(fleet):
+    run = fleet.dispatch(single())
+    await fleet.backend.started()
+    fleet.cancel(run.id)
+    fleet.backend.pending[ARM][0].set_exception(StopUnconfirmed("no terminal result"))
+    await asyncio.sleep(0)
+    assert run.status == "failed"
+    assert fleet.resources()[1] == {"desk": ARM}
+    assert "Stop unconfirmed" in run.jobs["test"].message

@@ -198,7 +198,11 @@ class Fleet(Board):
     def _isolate(self, job: Job, reason: str) -> None:
         self.quarantine[job.spec.robot] = job.zones
         self.emit("safety", f"{job.spec.robot} quarantined · {reason}", wake=True)
-        self._finish(job, job.outcome or "failed", f"Stop unconfirmed · {reason}")
+        self._finish(
+            job,
+            "timed_out" if job.outcome == "timed_out" else "failed",
+            f"Stop unconfirmed · {reason}",
+        )
 
     async def _execute(self, run: Run, job: Job) -> None:
         spec = job.spec

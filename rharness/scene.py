@@ -17,7 +17,7 @@ TABLE_BLOCK_Z = 0.835
 CUP_OFFSET = 0.052
 CLEANING_RADIUS = 0.216
 BLOCK_CLEARANCE = 0.112
-ARM_PARK = (-1.015, 0.155)
+ARM_PARK_OFFSET = (0.355, 0.155)
 ARM_JOINTS = ("shoulder_pan", "elbow_pan", "tool_slide")
 VACUUM_JOINTS = ("base_x", "base_y", "base_yaw", "left_wheel", "right_wheel")
 
@@ -34,6 +34,8 @@ class Scene:
         self.model = mujoco.MjModel.from_xml_path(str(path))
         self.data = mujoco.MjData(self.model)
         self._arm_origin = self.model.body("arm_base").pos.copy()
+        self._bench_origin = self.model.body("bench").pos[:2].copy()
+        self._arm_park = self._bench_origin + ARM_PARK_OFFSET
         self._vacuum_origin = self.model.body("vacuum_base").pos.copy()
         self._arm_links = (
             float(self.model.body("arm_elbow").pos[0]),
@@ -66,7 +68,7 @@ class Scene:
         mujoco.mj_resetData(self.model, self.data)
         self._indicator(ARM, False)
         self._indicator(VACUUM, False)
-        self._set_tool((*ARM_PARK, TRAVEL_HEIGHT))
+        self._set_tool((*self._arm_park, TRAVEL_HEIGHT))
 
     def plan(self, robot: str, skill: str, params: dict) -> Iterator[tuple[float, str]]:
         if robot == ARM and skill == "sort_blocks" and not params:
@@ -106,8 +108,12 @@ class Scene:
     def leader(self, dx: float, dy: float, grip: bool | None) -> None:
         """Move in the tabletop plane and operate the simulated suction tool."""
         tip = self.data.site("tool_tip").xpos.copy()
-        tip[0] = np.clip(tip[0] + np.clip(dx, -0.05, 0.05), -2.24, -0.65)
-        tip[1] = np.clip(tip[1] + np.clip(dy, -0.05, 0.05), -0.30, 0.18)
+        movement = np.clip([dx, dy], -0.05, 0.05)
+        tip[:2] = np.clip(
+            tip[:2] + movement,
+            self._bench_origin + [-0.87, -0.30],
+            self._bench_origin + [0.72, 0.18],
+        )
         offset = tip[:2] - self._arm_origin[:2]
         distance = float(np.linalg.norm(offset))
         tip[:2] = self._arm_origin[:2] + offset * min(1.0, 0.989 / distance)
@@ -237,8 +243,9 @@ class Scene:
         )
 
     def _staging(self, color: str) -> np.ndarray:
-        for x in (-2.213, -1.960, -1.707):
-            position = np.array([x, -0.123, TABLE_BLOCK_Z])
+        for x in (-0.843, -0.590, -0.337):
+            xy = self._bench_origin + [x, -0.123]
+            position = np.array([*xy, TABLE_BLOCK_Z])
             if self._available(color, position):
                 return position
         raise ValueError("No free staging position for the held block")
@@ -290,7 +297,7 @@ class Scene:
                 np.array([*target[:2], TRAVEL_HEIGHT]), 10, f"Released {color} block"
             )
         yield from self._arm_move(
-            np.array([*ARM_PARK, TRAVEL_HEIGHT]), 14, "Returning arm to standby"
+            np.array([*self._arm_park, TRAVEL_HEIGHT]), 14, "Returning arm to standby"
         )
         missing = [color for color in BLOCKS if not self._sorted(color)]
         if missing:
@@ -372,12 +379,16 @@ class Scene:
         if origin[1] > -0.99:
             route.append(np.array([origin[0], -1.06]))
         route.append(np.array([left, -1.06]))
-        transit_count = len(route)
+        sweep_start = len(route)
         for row, y in enumerate(lanes):
             endpoints = (left, right) if row % 2 == 0 else (right, left)
             route.extend(np.array([x, y]) for x in endpoints)
 
-        legs: list[tuple[np.ndarray, np.ndarray, float, float, int, bool]] = []
+        sweep_end = len(route) - 1
+        if room == "desk":
+            route.append(np.array([route[-1][0], bottom[1] - CLEANING_RADIUS - 0.05]))
+
+        legs: list[tuple[np.ndarray, np.ndarray, float, float, int, str]] = []
         previous = self._joint("base_yaw")
         for index, (start, end) in enumerate(zip(route[:-1], route[1:], strict=True)):
             dx, dy = end - start
@@ -387,7 +398,13 @@ class Scene:
             angle = atan2(dy, dx)
             turn = _short_angle(angle - previous)
             turn_frames = round(abs(turn) / pi * 6)
-            legs.append((start, end, distance, angle, turn_frames, index >= transit_count))
+            if index < sweep_start:
+                phase = "Approaching"
+            elif index < sweep_end:
+                phase = "Sweeping"
+            else:
+                phase = "Leaving"
+            legs.append((start, end, distance, angle, turn_frames, phase))
             previous = angle
 
         frame = 0
@@ -397,19 +414,16 @@ class Scene:
         cumulative_distance = 0.0
         previous_drive_frames = 0
 
-        for start, end, distance, angle, turn_frames, cleaning in legs:
+        for start, end, distance, angle, turn_frames, phase in legs:
+            cleaning = phase == "Sweeping"
             self._indicator(VACUUM, cleaning)
-            label = (
-                f"Sweeping {room.replace('_', ' ')}"
-                if cleaning
-                else f"Approaching {room.replace('_', ' ')}"
-            )
+            label = f"{phase} {room.replace('_', ' ')}"
             yaw = self._joint("base_yaw")
             turn = _short_angle(angle - yaw)
             for tick in range(1, turn_frames + 1):
                 self._drive(start, yaw + turn * tick / turn_frames)
                 frame += 1
-                yield frame / ZONE_FRAMES[room], f"{label} · turning"
+                yield min(0.99, frame / ZONE_FRAMES[room]), f"{label} · turning"
             cumulative_distance += distance
             cumulative_frames = round(total_drive_frames * cumulative_distance / total_distance)
             drive_frames = cumulative_frames - previous_drive_frames
@@ -435,4 +449,6 @@ class Scene:
                 f"Cleaning verification failed: {len(remaining)} dirt markers remain and "
                 f"{visited.mean():.0%} of the zone was swept"
             )
+        if room == "desk" and self.data.body("vacuum_base").xpos[1] + CLEANING_RADIUS >= bottom[1]:
+            raise ValueError("Vacuum did not clear the shared desk zone")
         yield 1.0, f"Verified {room.replace('_', ' ')}: all dirt collected, full sampled coverage"

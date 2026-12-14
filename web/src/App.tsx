@@ -269,7 +269,7 @@ function TelemetryValue({ value, unit }: { value: number | undefined; unit: stri
   return value !== undefined && Number.isFinite(value) ? <>{value.toFixed(2)} <small>{unit}</small></> : <>—</>;
 }
 
-function ArmControls({ robot, disabled, perform }: { robot: Robot } & ControlProps) {
+function ArmControls({ robot, running, disabled, perform }: { robot: Robot; running: boolean } & ControlProps) {
   const base = `/api/robots/${encodeURIComponent(robot.id)}`;
   const manual = robot.mode === 'teleop';
   const movement = [
@@ -288,6 +288,11 @@ function ArmControls({ robot, disabled, perform }: { robot: Robot } & ControlPro
         <button className={robot.recording ? 'button recording' : 'button secondary'} type="button" disabled={disabled || !manual} title={manual ? undefined : 'Take over to start recording'} onClick={() => perform(`${base}/record`, { enabled: !robot.recording })}>
           {robot.recording ? <Square size={12} /> : <Circle size={13} />} {robot.recording ? 'Stop recording' : 'Record'}
         </button>
+        {running && !manual && (
+          <button className="button secondary" type="button" disabled={disabled} onClick={() => perform(`${base}/fault`)} title="Fail the simulated arm action to test dependency handling">
+            <CircleAlert size={14} /> Simulate fault
+          </button>
+        )}
         {robot.samples > 0 && (
           <a className="button secondary download" href={`${base}/recording`} download title="Download recording" aria-label="Download recording"><Download size={14} /></a>
         )}
@@ -310,7 +315,7 @@ function ArmControls({ robot, disabled, perform }: { robot: Robot } & ControlPro
   );
 }
 
-function RobotCard({ robot, sim, quarantined, disabled, perform }: { robot: Robot; sim: boolean; quarantined: boolean } & ControlProps) {
+function RobotCard({ robot, sim, running, quarantined, disabled, perform }: { robot: Robot; sim: boolean; running: boolean; quarantined: boolean } & ControlProps) {
   const axes = ['X', 'Y', 'Yaw'];
   const joints = Object.entries(robot.joints);
 
@@ -343,7 +348,7 @@ function RobotCard({ robot, sim, quarantined, disabled, perform }: { robot: Robo
           <ul>{robot.skills.map((skill) => <li key={skill.name}><code>{skill.name}</code><span>{skill.description}</span></li>)}</ul>
         </details>
       )}
-      {sim && robot.id === 'arm_01' && <ArmControls robot={robot} perform={perform} disabled={disabled || !robot.online || quarantined} />}
+      {sim && robot.id === 'arm_01' && <ArmControls robot={robot} running={running} perform={perform} disabled={disabled || !robot.online || quarantined} />}
     </article>
   );
 }
@@ -357,7 +362,7 @@ function Fleet({ state, disabled, perform }: { state?: RuntimeState } & ControlP
         <span className="panel-meta">{state && <span className="online-count">{online} / {robots.length} online</span>}<span className="system-label">S1</span></span>
       </PanelTitle>
       <div className="robot-grid">
-        {robots.map((robot) => <RobotCard key={robot.id} robot={robot} sim={state?.backend === 'sim'} quarantined={Boolean(state?.quarantine?.[robot.id])} disabled={disabled} perform={perform} />)}
+        {robots.map((robot) => <RobotCard key={robot.id} robot={robot} running={!!state?.runs.some(run => run.tasks.some(task => task.robot === robot.id && task.status === 'running'))} sim={state?.backend === 'sim'} quarantined={Boolean(state?.quarantine?.[robot.id])} disabled={disabled} perform={perform} />)}
         {!robots.length && <div className="empty"><Plug size={22} />{state ? 'No robot controllers registered' : 'Waiting for robot controllers…'}</div>}
       </div>
     </section>
