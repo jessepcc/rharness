@@ -7,22 +7,10 @@ import numpy as np
 import pytest
 
 pytest.importorskip("scipy")
-from test_dojo_motion import urdf as urdf
-from test_dojo_skills import HOME, TAP, observation
-
-from benchmarks.dojo.server import CAMERAS, Session, load_obs, snapshot
+from benchmarks.dojo.server import Session, load_obs, snapshot
 from benchmarks.dojo.wire import serve_policy
 
-
-def sample():
-    obs = observation()
-    pic = np.indices((480, 640))[1].astype(np.uint8)
-    obs["vision"] = {k: {"color": np.stack([pic] * 3, axis=-1)} for k in CAMERAS}
-    return dict(
-        obs,
-        instruction="Use both arms.",
-        extra_info={"detailed_instruction": "Test", "secret": "omitted"},
-    )
+from .fixtures import HOME, TAP, sample
 
 
 def test_empty_image_is_not_a_camera_check():

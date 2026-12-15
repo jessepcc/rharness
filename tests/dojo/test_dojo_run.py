@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("scipy")
-from test_dojo_summary import run as synthetic_cell
-
 from benchmarks.dojo import run
+
+from .fixtures import sample, synthetic_cell
 
 
 @pytest.fixture
@@ -104,7 +104,6 @@ async def test_adapter_hash_mismatch_before_launch(args, name):
 
 
 async def test_frame_only_is_never_scored(args, monkeypatch):
-    from test_dojo_server import sample
 
     @asynccontextmanager
     async def serve(session):

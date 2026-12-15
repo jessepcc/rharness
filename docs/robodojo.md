@@ -34,7 +34,7 @@ mkdir "$DOJO/XPolicyLab/policy/rharness" && \
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -e '.[sim,dojo,test]'
 export PYTHONPATH="$DOJO:$DOJO/XPolicyLab"
-.venv/bin/python -m pytest -q tests/test_dojo*.py
+.venv/bin/python -m pytest -q tests/dojo
 ```
 
 Use an authenticated client on the policy host. Each scored episode invokes the selected model and sends it simulated images, robot telemetry and the task instruction. This can use quota. Keep the server on loopback. The one-frame test should be run before collecting data. Keep its directory outside scored runs.

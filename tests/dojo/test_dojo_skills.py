@@ -8,27 +8,11 @@ import pytest
 
 pytest.importorskip("scipy")
 from scipy.spatial.transform import Rotation
-from test_dojo_motion import urdf as urdf
 
 from benchmarks.dojo.skills import TABLE, Driver, as_plan, refine, unproject
 from rharness.fleet import Fleet
 
-PICK = {"op": "pick", "arm": "left", "u": 200, "v": 262, "z_mm": 40}
-PLACE = PICK | {"op": "place", "u": 235, "z_mm": 25}
-TAP = PICK | {"op": "tap", "arm": "right", "u": 440, "repeat": 2}
-HOME = {"op": "home", "arm": "left"}
-
-
-def observation():
-    return {
-        "state": {
-            "left_arm_joint_state": [0.0] * 6,
-            "right_arm_joint_state": [0.0] * 6,
-            "left_ee_joint_state": [1.0],
-            "right_ee_joint_state": [1.0],
-        },
-        "vision": {"cam_head": {"color": np.zeros((480, 640, 3), dtype=np.uint8)}},
-    }
+from .fixtures import HOME, PICK, PLACE, TAP, observation
 
 
 @pytest.fixture
