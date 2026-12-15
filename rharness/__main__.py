@@ -25,7 +25,10 @@ class ConsoleServer(uvicorn.Server):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Local rharness operator console and MCP endpoint")
-    parser.add_argument("--backend", choices=["relay", "sim", "ros"], default="relay")
+    parser.add_argument(
+        "--backend", choices=["relay", "sim", "ros", "interactive"], default="relay"
+    )
+    parser.add_argument("--sensors", type=Path, help="interactive sensor source JSON file")
     parser.add_argument("--seed", type=int, help="reproduce a relay layout")
     parser.add_argument("--speed", type=float, default=1, help="local simulation speed multiplier")
     parser.add_argument("--port", type=int, default=8000)
@@ -38,6 +41,10 @@ def main() -> None:
         help="relay MCP dispatch interface (plan also hides the route preview)",
     )
     args = parser.parse_args()
+    if args.sensors and args.backend != "interactive":
+        parser.error("--sensors requires --backend interactive")
+    if args.backend == "interactive" and args.seed is not None:
+        parser.error("--seed applies to the relay, the interactive apartment has a fixed layout")
     if args.mcp_control != "all" and args.backend != "relay":
         parser.error("--mcp-control goal or plan requires --backend relay")
     if not 0 <= args.port < 65536:
@@ -50,6 +57,21 @@ def main() -> None:
         from .relay import RelayBackend
 
         backend = RelayBackend(speed=args.speed, seed=args.seed)
+    elif args.backend == "interactive":
+        from pydantic import TypeAdapter
+
+        from .interactive import InteractiveBackend
+        from .sensors import SensorSource, SensorStore
+
+        try:
+            sources = (
+                TypeAdapter(list[SensorSource]).validate_json(args.sensors.read_bytes())
+                if args.sensors
+                else []
+            )
+            backend = InteractiveBackend(speed=args.speed, sensors=SensorStore(sources))
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
     elif args.backend == "sim":
         from .sim import SimBackend
 
