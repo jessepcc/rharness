@@ -11,6 +11,7 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
+  "httpx>=0.28,<1",
   "fastapi>=0.120,<1",
   "uvicorn>=0.34,<1",
   "websockets>=14,<17",
@@ -23,7 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 sim = ["mujoco>=3.5,<4", "numpy>=2,<3"]
-test = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "pytest-cov>=6,<8", "ruff>=0.14,<1", "httpx>=0.28,<1"]
+test = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "pytest-cov>=6,<8", "ruff>=0.14,<1", "z3-solver>=4.13,<5"]
 
 [project.scripts]
 rharness = "rharness.__main__:main"

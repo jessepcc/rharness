@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -15,6 +14,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .contracts import Contract, Mode, Plan
 from .fleet import Fleet
+from .interactive import InteractiveBackend
 from .mcp_server import Control, create_mcp
 from .relay import RelayBackend
 from .sim import ARM, SimBackend
@@ -49,7 +49,10 @@ class LeaderInput(Contract):
 
 def _same_origin(request: Request | WebSocket) -> bool:
     origin = request.headers.get("origin")
-    return origin is None or urlsplit(origin).netloc == request.headers.get("host")
+    if origin is None:
+        return True
+    scheme = {"ws": "http", "wss": "https"}.get(request.url.scheme, request.url.scheme)
+    return origin == f"{scheme}://{request.headers.get('host')}"
 
 
 def create_app(
@@ -82,6 +85,14 @@ def create_app(
     @app.exception_handler(ValueError)
     async def invalid(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    if isinstance(fleet.backend, InteractiveBackend):
+        # No alternate control routes, restore/reset, or operator telemetry for this condition.
+        from .interaction_api import install_ingress
+
+        install_ingress(app, fleet.backend.sensors)
+        app.router.routes.extend(transport.routes)
+        return app
 
     @app.get("/api/state")
     async def state():

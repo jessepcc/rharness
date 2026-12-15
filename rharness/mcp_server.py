@@ -6,6 +6,7 @@ from mcp.server.fastmcp import FastMCP, Image
 
 from .contracts import Plan, Task
 from .fleet import Fleet
+from .interactive import InteractiveBackend
 from .relay import RelayBackend
 
 Control = Literal["all", "goal", "plan"]
@@ -17,6 +18,11 @@ def create_mcp(fleet: Fleet, *, control: Control = "all") -> FastMCP:
         raise ValueError("Unknown MCP control mode")
     if control != "all" and not isinstance(fleet.backend, RelayBackend):
         raise ValueError("MCP control modes require the parcel relay")
+
+    if isinstance(fleet.backend, InteractiveBackend):
+        from .interaction_api import interaction_mcp
+
+        return interaction_mcp(fleet, fleet.backend)
 
     server = FastMCP(
         "rharness",

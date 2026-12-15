@@ -56,15 +56,27 @@ The [workcell model](rharness/assets/relay.json) specifies mechanical geometry a
 
 The default mode offers both dispatch paths, single skills, discovery, snapshots, cancellation and event-driven verification. The activity panel shows observed tool calls. The displayed agent name is an operator-supplied label.
 
+## Coordinate different robots
+
+In the [interactive apartment](docs/interactive.md), a SCARA arm finds a cyan block from camera pixels, places it in a bin and parks. Only then can a mobile vacuum enter the shared desk zone. A Python program or an external MCP client can make the decisions. Both use the same validated operations. The server runs locally without a model.
+
+```sh
+make setup
+.venv/bin/python -m benchmarks.interactive --out benchmark-results/desk-example
+```
+
+Choose a new output directory for each run. The four isolated MuJoCo trials save the images and action receipts, including a recovery after the block moves between exposure and pickup. See the [measured results and proof limits](docs/interactive.md#what-ran) and [independent camera and Wi-Fi inputs](docs/sensors.md).
+
 ## Profiles
 
 | Command | Workcell | Execution |
 | --- | --- | --- |
 | `make demo` | Parcel relay | Local MuJoCo dynamics, shared camera and live route search |
 | `make apartment` | Arm and vacuum | Optional [apartment regression example](rharness/assets/apartment_plan.json) with parallel tasks, leader controls, recording and fault injection |
+| `rharness --backend interactive --port 8100` | Arm and vacuum | MCP and sensor ingestion only, bounded absolute motion and measured feedback |
 | [ROS 2 Jazzy setup](docs/ros.md) | Arm and vacuum | Separate processes with namespaced actions, latched manifests, camera and joint topics, TF and clock |
 
-All profiles share the [contracts](rharness/contracts.py), [fleet scheduler](rharness/fleet.py) and [operator API](http://127.0.0.1:8000/docs). FastAPI sends JSON telemetry over `/ws` and separate MJPEG streams over `/api/cameras/{robot}/{camera}/stream`. See [extension points](docs/extensions.md) for policies, the [ROS action](ros2/src/rharness_interfaces/action/ExecuteSkill.action) and other transports.
+All profiles share the [contracts](rharness/contracts.py) and [fleet scheduler](rharness/fleet.py). For the console profiles, the [operator API](http://127.0.0.1:8000/docs) sends JSON telemetry over `/ws` and separate MJPEG streams over `/api/cameras/{robot}/{camera}/stream`. See [extension points](docs/extensions.md) for policies, the [ROS action](ros2/src/rharness_interfaces/action/ExecuteSkill.action) and other transports.
 
 Use one server on a trusted workstation. The CLI binds to loopback without authentication. Runs, snapshots and event history live in memory. The scheduler retains up to 24 missions and 150 events. Its zone locks apply within one harness process. Keep the ROS demo on an isolated local domain.
 
@@ -76,7 +88,7 @@ This is a virtual demo. The relay uses known simulator poses and idealized sucti
 make check
 ```
 
-This builds the console, runs React component tests, checks Python formatting and lint, and runs pytest with coverage. Tests exercise real MuJoCo motion, contacts and camera rendering, a renamed workcell, route changes, a three-carrier graph, failed pickup and interrupted motion. Rendering tests check that the same seed restores the camera image after a shuffle. Loopback tests exercise HTTP, WebSocket, MJPEG, event-driven MCP completion and restarting with live clients attached. The [CI workflow](.github/workflows/verify.yml) runs the simulator on Apple Silicon and Linux. The middleware tests skip locally unless the [ROS overlay](docs/ros.md) is present.
+This builds the console, runs React component tests, checks Python formatting and lint, and runs pytest with coverage, including the [desk interlock and Z3 proofs](docs/interactive.md#machine-checked-properties). Tests exercise real MuJoCo motion, contacts and camera rendering, a renamed workcell, route changes, a three-carrier graph, failed pickup and interrupted motion. Rendering tests check that the same seed restores the camera image after a shuffle. Loopback tests exercise HTTP, WebSocket, MJPEG, event-driven MCP completion and restarting with live clients attached. The [CI workflow](.github/workflows/verify.yml) runs the simulator on Apple Silicon and Linux. The middleware tests skip locally unless the [ROS overlay](docs/ros.md) is present.
 
 ## Packaging and contribution
 
