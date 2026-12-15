@@ -23,6 +23,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+dojo = [
+  "numpy>=2,<3", "scipy>=1.15,<2", "opencv-python-headless>=4.11,<6",
+  "pyyaml>=6,<7", "msgpack>=1,<2", "msgpack-numpy>=0.4.8,<1", "h5py>=3.12,<4",
+]
 sim = ["mujoco>=3.5,<4", "numpy>=2,<3"]
 test = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "pytest-cov>=6,<8", "ruff>=0.14,<1", "z3-solver>=4.13,<5"]
 

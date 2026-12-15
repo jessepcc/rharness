@@ -32,6 +32,10 @@ jobs:
           test "$(uname -m)" = arm64
           python3 -c 'import platform; assert platform.machine() == "arm64"'
           node -e 'require("node:assert").strictEqual(process.arch, "arm64")'
+      - name: Install optional RoboDojo policy dependencies for offline checks
+        run: |
+          make setup
+          .venv/bin/python -m pip install -e '.[dojo]'
       - run: make check
       - name: Install the release wheel outside the checkout
         if: runner.os == 'Linux'
