@@ -12,7 +12,11 @@ MODELS = {
 }
 
 
-def command(agent: str, model: str, url: str, prompt: str, cwd: Path) -> list[str]:
+def command(
+    agent: str, model: str, url: str, prompt: str, cwd: Path, *, effort: str = "medium"
+) -> list[str]:
+    if effort not in ("medium", "max"):
+        raise ValueError(f"Unsupported benchmark effort: {effort}")
     if agent == "codex":
         return [
             "codex",
@@ -26,7 +30,7 @@ def command(agent: str, model: str, url: str, prompt: str, cwd: Path) -> list[st
             "-m",
             model,
             "-c",
-            'model_reasoning_effort="medium"',
+            f'model_reasoning_effort="{effort}"',
             "-c",
             f'mcp_servers.relaylab.url="{url}"',
             "-c",
@@ -44,7 +48,7 @@ def command(agent: str, model: str, url: str, prompt: str, cwd: Path) -> list[st
             "--model",
             model,
             "--effort",
-            "medium",
+            effort,
             "--tools",
             "",
             "--strict-mcp-config",
@@ -57,6 +61,8 @@ def command(agent: str, model: str, url: str, prompt: str, cwd: Path) -> list[st
         ]
     if agent != "agy":
         raise ValueError(f"Unknown client: {agent}")
+    if effort != "medium":
+        raise ValueError("Antigravity selects effort through its model identifier")
     config = {"mcpServers": {"relaylab": {"serverUrl": url}}}
     (cwd / ".agents").mkdir()
     (cwd / ".agents/mcp_config.json").write_text(json.dumps(config))
@@ -93,9 +99,11 @@ def response(agent: str, stdout: str) -> tuple[str, dict]:
     return data.get("result" if agent == "claude" else "response", ""), data.get("usage", {})
 
 
-async def invoke(agent: str, model: str, url: str, prompt: str, limit_s: float) -> dict:
+async def invoke(
+    agent: str, model: str, url: str, prompt: str, limit_s: float, *, effort: str = "medium"
+) -> dict:
     with TemporaryDirectory(prefix="relaylab-") as tmp:
-        cmd = command(agent, model, url, prompt, Path(tmp))
+        cmd = command(agent, model, url, prompt, Path(tmp), effort=effort)
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=tmp,

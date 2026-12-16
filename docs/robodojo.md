@@ -48,6 +48,25 @@ First check that the simulator can deliver a real observation. Open the resultin
 
 For one scored cell use the same command with `--count 3 --seed 0` in place of `--frame-only` and a new output path such as `evidence/single/codex-direct`. The [client adapters](../benchmarks/clients.py) select Codex (`codex`), Claude Code (`claude`) or Antigravity (`agy`). To add another client, give it the same two MCP tools and observation budget. Record the exact client and model identifier. Keep provider credentials on the host that runs the client.
 
+### Comparing the max-effort models
+
+The [max-effort comparison](robodojo-max.md) covers 24 live episodes and a separate diagnostic with two archived scenes.
+
+The original selections remain the defaults. To repeat the max-effort comparison, use these options after the camera check. Each invocation starts a fresh client. No account settings change.
+
+| Client | Options |
+| --- | --- |
+| Codex | `--agent codex --model gpt-6.3-astra --effort max` |
+| Claude Code | `--agent claude --model claude-opus-5-5 --effort max` |
+
+For the split-host setup, pass the same selection to `decide(agent, obs, model=model, effort="max")` on the client host. Keep the requested `model` and `effort` in each cell's `config.json`. The summary checks both against the decisions, including timeouts. Older records without an effort field produce a blank effort column.
+
+To reproduce the 24 live trials using the loop below, filter the pilot matrix to Codex and Claude in the existing order, change each run key's `rd` prefix to `mx`, and add the matching `--model` and `--effort` options. Supply this filtered matrix to the summary. Use a fresh output directory.
+
+Use distinct run directories for separate comparisons. Keep the 83-second cutoff for comparisons with the pilot. More reasoning can take longer than that, and a timed-out trial still counts. Record any longer planning diagnostics separately. A plan generated from a saved observation is only evidence of planning until a simulator executes it.
+
+### Running the original pilot
+
 The [pilot matrix](../benchmarks/dojo/matrix.json) specifies the run order. To repeat all 36 episodes, first confirm all three CLIs are signed in. Each cell starts Isaac once. Use a fresh directory for every repetition.
 
 ```sh

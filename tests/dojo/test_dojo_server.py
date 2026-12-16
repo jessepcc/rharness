@@ -20,6 +20,21 @@ def test_empty_image_is_not_a_camera_check():
         snapshot(obs)
 
 
+async def test_local_session_forwards_model_and_effort(urdf, tmp_path, monkeypatch):
+    from benchmarks.dojo import agent
+
+    async def decide(client, obs, *, model, effort):
+        assert (client, model, effort) == ("codex", "gpt-6.3-astra", "max")
+        return {"plan": [], "error": "timeout"}
+
+    monkeypatch.setattr(agent, "decide", decide)
+    session = Session(urdf, "direct", tmp_path, "codex", model="gpt-6.3-astra", effort="max")
+    obs = sample()
+    session.observe(obs)
+    decision = await session.decision(obs)
+    assert decision["order"] == 0 and decision["error"] == "timeout"
+
+
 @pytest.mark.parametrize("steps", [[], [TAP, HOME | {"arm": "right"}]])
 async def test_run_xpolicy(steps, urdf, tmp_path, monkeypatch):
     pytest.importorskip("client_server")

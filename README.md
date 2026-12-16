@@ -60,6 +60,8 @@ The default mode offers both dispatch paths, single skills, discovery, snapshots
 
 [Run an agent and policy comparison](docs/robodojo.md) with the official dual ARX X5 simulator. A vision-capable agent submits a plan through MCP, rharness schedules the arm skills and RoboDojo grades the physical outcome. This optional benchmark requires a separate NVIDIA Isaac Sim environment. The [36-episode pilot](docs/robodojo-pilot.md) compares Codex, Claude Code and Antigravity on button pressing and stacking.
 
+The [max-effort follow-up](docs/robodojo-max.md) compares GPT-6.3 Astra and Claude Opus 5.5 on the same layouts. It separates the 24 live trials under the original 83-second deadline from a longer replay experiment.
+
 ## Coordinate different robots
 
 In the [interactive apartment](docs/interactive.md), a SCARA arm finds a cyan block from camera pixels, places it in a bin and parks. Only then can a mobile vacuum enter the shared desk zone. A Python program or an external MCP client can make the decisions. Both use the same validated operations. The server runs locally without a model.

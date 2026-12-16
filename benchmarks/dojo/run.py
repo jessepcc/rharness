@@ -23,6 +23,8 @@ from .wire import serve_policy
 
 
 def _check(args):
+    if args.agent == "agy" and args.effort != "medium":
+        raise ValueError("Antigravity selects effort through its model identifier")
     if args.count < 1 or args.seed < 0 or not args.task.isidentifier():
         raise ValueError("Expected a positive count, nonnegative seed and a task name")
     if args.out.exists() and any(args.out.iterdir()):
@@ -123,7 +125,7 @@ async def run(args):
     )
     if source.exists():
         raise FileExistsError(source)
-    session = Session(urdf, args.policy, trials, args.agent)
+    session = Session(urdf, args.policy, trials, args.agent, model=args.model, effort=args.effort)
     original_path = sys.path.copy()
     sys.path[:0] = [str(args.dojo), str(args.dojo / "XPolicyLab")]
     try:
@@ -150,6 +152,8 @@ async def run(args):
         key=args.out.name,
         task=args.task,
         agent=args.agent,
+        model=args.model or MODELS[args.agent],
+        effort=args.effort,
         policy=args.policy,
         count=args.count,
         seed=args.seed,
@@ -172,6 +176,8 @@ def main():
     )
     parser.add_argument("--out", type=Path, required=True, help="New or empty experiment cell")
     parser.add_argument("--agent", choices=MODELS, required=True)
+    parser.add_argument("--model", help="Override the pilot model for this client")
+    parser.add_argument("--effort", choices=("medium", "max"), default="medium")
     parser.add_argument("--policy", choices=POLICIES, required=True)
     parser.add_argument("--task", required=True)
     parser.add_argument("--count", type=int, default=3)

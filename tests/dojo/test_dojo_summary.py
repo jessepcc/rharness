@@ -34,6 +34,22 @@ def test_judge_is_authoritative_even_without_final_feedback(tmp_path, monkeypatc
     assert timeout["agent_error"] == "timeout" and timeout["chunks"] == "0"
     assert timeout["success"] == "0" and float(timeout["score"]) == 20
     assert second["layout_id"] == "8" and second["agent"] == "codex"
+    assert first["effort"] == timeout["effort"] == "max"
+
+
+@pytest.mark.parametrize("field,value", [("model", "other"), ("effort", "medium")])
+def test_client_declared_in_config_must_match_decisions(tmp_path, field, value):
+    path = synthetic_cell(tmp_path) / "config.json"
+    write(path, json.loads(path.read_text()) | {field: value})
+    with pytest.raises(ValueError, match=f"mismatched client {field}"):
+        rows(tmp_path)
+
+
+def test_mixed_effort_rejected_even_without_config_declaration(tmp_path):
+    path = synthetic_cell(tmp_path) / "driver/trials/aaa/agent.json"
+    write(path, json.loads(path.read_text()) | {"effort": "medium"})
+    with pytest.raises(ValueError, match="inconsistent"):
+        rows(tmp_path)
 
 
 @pytest.mark.parametrize(

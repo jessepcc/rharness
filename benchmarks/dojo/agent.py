@@ -147,9 +147,11 @@ async def _endpoint(mcp: FastMCP):
             await task
 
 
-async def decide(agent: str, obs: dict, limit_s: float = 83) -> dict:
+async def decide(
+    agent: str, obs: dict, limit_s: float = 83, *, model: str | None = None, effort: str = "medium"
+) -> dict:
     """Expose only this observation and a write-once plan. Keep no model transcript."""
-    model = MODELS[agent]
+    model = model or MODELS[agent]
     calls = []
     plan = []
     mcp = FastMCP("relaylab", stateless_http=True, json_response=True)
@@ -173,7 +175,7 @@ async def decide(agent: str, obs: dict, limit_s: float = 83) -> dict:
     started = monotonic()
     try:
         async with _endpoint(mcp) as url:
-            result = await invoke(agent, model, url, PROMPT, limit_s)
+            result = await invoke(agent, model, url, PROMPT, limit_s, effort=effort)
     except (OSError, TimeoutError, RuntimeError) as exc:
         result = {"error": type(exc).__name__}
     error = result.get("error")
@@ -184,6 +186,7 @@ async def decide(agent: str, obs: dict, limit_s: float = 83) -> dict:
     return {
         "agent": agent,
         "model": model,
+        "effort": effort,
         "plan": [] if error else plan,
         "elapsed_s": monotonic() - started,
         "calls": calls,

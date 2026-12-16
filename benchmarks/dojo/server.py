@@ -48,8 +48,9 @@ def load_obs(path):
 
 
 class Session:
-    def __init__(self, urdf, policy, out, agent):
+    def __init__(self, urdf, policy, out, agent, *, model=None, effort="medium"):
         self.urdf, self.policy, self.out, self.agent = urdf, policy, out, agent
+        self.model, self.effort = model, effort
         self.fleet = None
         self.episode = None
         self.count = 0
@@ -75,7 +76,7 @@ class Session:
         if self.agent != "exchange":
             from .agent import decide
 
-            decision = await decide(self.agent, obs)
+            decision = await decide(self.agent, obs, model=self.model, effort=self.effort)
             decision["digest"] = hashlib.sha256((self.episode / "obs.npz").read_bytes()).hexdigest()
             decision["order"] = self.count
             self.count += 1

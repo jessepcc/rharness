@@ -107,6 +107,9 @@ def _episodes(folder, config):
         digest = hashlib.sha256((trial / "obs.npz").read_bytes()).hexdigest()
         if digest != decision["digest"] or decision["agent"] != config["agent"]:
             raise ValueError(f"{trial}: mismatched observation digest or agent")
+        for field in ("model", "effort"):
+            if field in config and decision.get(field) != config[field]:
+                raise ValueError(f"{trial}: mismatched client {field}")
         plan = decision["plan"]
         error = decision.get("error", "")
         if (
@@ -123,6 +126,7 @@ def _episodes(folder, config):
             policy=config["policy"],
             agent=config["agent"],
             model=decision["model"],
+            effort=decision.get("effort", ""),
             order=order,
             layout_id=record["layout_id"],
             token=trial.name,
@@ -159,8 +163,9 @@ def rows(directory: Path, matrix: Path | None = None) -> list[dict]:
         design.append([c[k] for k in ("key", "task", "agent", "policy", "count")])
         episodes = _episodes(folder, c)
         for item in episodes:
-            if models.setdefault(c["agent"], item["model"]) != item["model"]:
-                raise ValueError(f"{folder}: inconsistent agent model")
+            selection = item["model"], item["effort"]
+            if models.setdefault(c["agent"], selection) != selection:
+                raise ValueError(f"{folder}: inconsistent agent model or effort")
         group = layouts.setdefault((c["task"], c["seed"]), {})
         pair = (c["agent"], c["policy"])
         if pair in group:

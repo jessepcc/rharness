@@ -61,6 +61,8 @@ cp r1/judge/_result.json "$target/"
         task="press_by_number",
         policy="direct",
         agent="claude",
+        model="test",
+        effort="max",
         seed=2,
         count=2,
         frame_only=False,
@@ -79,6 +81,8 @@ async def test_launch_and_publish_only_after_checks(args):
     assert json.loads((args.out / "config.json").read_text()) == {
         "key": "my cell",
         "agent": "claude",
+        "model": "test",
+        "effort": "max",
         "task": "press_by_number",
         "seed": 2,
         "count": 2,

@@ -52,6 +52,7 @@ def synthetic_cell(root, key="r1", agent="claude", layouts=(42, 8)):
             order=order,
             agent=agent,
             model="test",
+            effort="max",
             elapsed_s=10,
             digest=hashlib.sha256(token.encode()).hexdigest(),
         )

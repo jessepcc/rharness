@@ -29,7 +29,8 @@ def observation():
 
 
 async def test_mcp_observe_and_atomic_submission(monkeypatch):
-    async def invoke(client, model, url, prompt, limit):
+    async def invoke(client, model, url, prompt, limit, *, effort):
+        assert effort == "medium"
         assert client == "codex" and model == agent.MODELS["codex"]
         assert limit == 83 and prompt == agent.PROMPT
         assert url.startswith("http://127.0.0.1:")
@@ -99,9 +100,20 @@ def test_tap_repetitions_and_missing_coordinates():
 
 @pytest.mark.parametrize("outcome", [{"error": "timeout"}, {"exit": 0}, {"exit": 1}])
 async def test_cli_failure_or_absent_plan(monkeypatch, outcome):
-    async def invoke(*args):
+    async def invoke(*args, **kwargs):
         return outcome
 
     monkeypatch.setattr(agent, "invoke", invoke)
     result = await agent.decide("agy", observation())
     assert result["error"] and not result["plan"] and not result["calls"]
+
+
+async def test_max_selection_survives_timeout(monkeypatch):
+    async def invoke(client, model, url, prompt, limit, *, effort):
+        assert (client, model, effort, limit) == ("claude", "claude-opus-5-5", "max", 83)
+        return {"error": "timeout"}
+
+    monkeypatch.setattr(agent, "invoke", invoke)
+    result = await agent.decide("claude", observation(), model="claude-opus-5-5", effort="max")
+    assert result["error"] == "timeout" and result["effort"] == "max"
+    assert result["model"] == "claude-opus-5-5" and not result["plan"]
