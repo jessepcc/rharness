@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from benchmarks.clients import MODELS
 
-from .server import Session
+from .server import FeedbackSession, Session
 from .skills import POLICIES
 from .summary import _episodes
 from .wire import serve_policy
@@ -125,7 +125,10 @@ async def run(args):
     )
     if source.exists():
         raise FileExistsError(source)
-    session = Session(urdf, args.policy, trials, args.agent, model=args.model, effort=args.effort)
+    session_type = FeedbackSession if args.closed_loop else Session
+    session = session_type(
+        urdf, args.policy, trials, args.agent, model=args.model, effort=args.effort
+    )
     original_path = sys.path.copy()
     sys.path[:0] = [str(args.dojo), str(args.dojo / "XPolicyLab")]
     try:
@@ -158,6 +161,8 @@ async def run(args):
         count=args.count,
         seed=args.seed,
     )
+    if args.closed_loop:
+        config["mode"] = "closed-loop"
     shutil.copytree(source, args.out / "judge")
     _episodes(args.out, config)
     (args.out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -182,6 +187,9 @@ def main():
     parser.add_argument("--task", required=True)
     parser.add_argument("--count", type=int, default=3)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--closed-loop", action="store_true", help="Observe after every skill, no planning deadline"
+    )
     parser.add_argument(
         "--frame-only", action="store_true", help="Check one camera observation without scoring"
     )

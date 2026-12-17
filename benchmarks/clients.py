@@ -100,7 +100,7 @@ def response(agent: str, stdout: str) -> tuple[str, dict]:
 
 
 async def invoke(
-    agent: str, model: str, url: str, prompt: str, limit_s: float, *, effort: str = "medium"
+    agent: str, model: str, url: str, prompt: str, limit_s: float | None, *, effort: str = "medium"
 ) -> dict:
     with TemporaryDirectory(prefix="relaylab-") as tmp:
         cmd = command(agent, model, url, prompt, Path(tmp), effort=effort)

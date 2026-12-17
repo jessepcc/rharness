@@ -6,24 +6,21 @@ import json
 import socket
 from contextlib import asynccontextmanager
 from time import monotonic
-from typing import Annotated, Literal
+from typing import Annotated
 
 import numpy as np
 import uvicorn
 from mcp.server.fastmcp import FastMCP, Image
 from PIL import Image as PILImage
 from PIL import ImageDraw, ImageFont
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from benchmarks.clients import MODELS, invoke
 
-PROMPT = """Plan the simulated two-arm manipulation task using only relaylab MCP.
-Call observe, then submit one complete sequential plan of 1–32 steps. You get one
-initial observation and no feedback during execution. Include any required returns
-to origin. Choose the arms and targets yourself. Stop once accepted. No shell,
-files, web or other services. If unavailable, stop. Do not claim execution.
+from .actions import Step
+from .actions import validate as _validate
 
-Each step has op and arm (left or right). For tap, pick and place include integer
+STEP_GUIDE = """Each step has op and arm (left or right). For tap, pick and place include integer
 u, v and z_mm. Target the center of the top surface in the ORIGINAL 640×480 head
 camera, u rightward from 0 to 639, v downward from 0 to 479. The enlarged grid
 labels use those original coordinates. Estimate z_mm as the height of that surface
@@ -34,46 +31,23 @@ tap performs repeat (1–12) full press-and-release cycles. pick lifts and retai
 the object. place releases it on the support, targeting the top of the support.
 home needs only op and arm. It opens that gripper and returns that arm to origin."""
 
+PROMPT = (
+    """Plan the simulated two-arm manipulation task using only relaylab MCP.
+Call observe, then submit one complete sequential plan of 1–32 steps. You get one
+initial observation and no feedback during execution. Include any required returns
+to origin. Choose the arms and targets yourself. Stop once accepted. No shell,
+files, web or other services. If unavailable, stop. Do not claim execution.
+
+"""
+    + STEP_GUIDE
+)
+
 CAMERAS = ("cam_head", "cam_left_wrist", "cam_right_wrist")
 STATE_FIELDS = {
     f"{arm}_{part}"
     for arm in ("left", "right")
     for part in ("arm_joint_state", "ee_joint_state", "ee_pose")
 }
-
-
-class Step(BaseModel, extra="forbid", strict=True):
-    op: Literal["tap", "pick", "place", "home"]
-    arm: Literal["left", "right"]
-    u: int | None = Field(None, ge=0, le=639)
-    v: int | None = Field(None, ge=0, le=479)
-    z_mm: int | None = Field(None, ge=0, le=300)
-    yaw_deg: int = Field(0, ge=-180, le=180)
-    repeat: int = Field(1, ge=1, le=12)
-
-
-def _validate(steps: list[Step]) -> list[dict]:
-    plan = []
-    held = set()
-    for step in steps:
-        if step.op != "tap" and step.repeat != 1:
-            raise ValueError("Only tap may repeat")
-        if step.op == "home":
-            held.discard(step.arm)
-            plan.append({"op": step.op, "arm": step.arm})
-            continue
-        if None in (step.u, step.v, step.z_mm):
-            raise ValueError("tap, pick and place require u, v and z_mm")
-        if step.op == "place":
-            if step.arm not in held:
-                raise ValueError("place requires a preceding pick with the same arm")
-            held.remove(step.arm)
-        elif step.arm in held:
-            raise ValueError("tap and pick require an empty gripper")
-        elif step.op == "pick":
-            held.add(step.arm)
-        plan.append(step.model_dump(exclude=set() if step.op == "tap" else {"repeat"}))
-    return plan
 
 
 def _grid(head: PILImage.Image) -> PILImage.Image:

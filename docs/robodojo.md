@@ -6,7 +6,7 @@ The adapter uses [RoboDojo Verified](https://github.com/RoboDojo-Benchmark/RoboD
 
 The [pilot results](robodojo-pilot.md) include the agent timeouts and the cases where Fleet completed arm motions but the simulator awarded no points.
 
-## The experiment
+## Original one-plan experiment
 
 - **System 2** sees the original head and wrist RGB images, a ruled enlargement of the head image, arm and gripper observations, and RoboDojo's short and detailed instructions. Each isolated [CLI](../benchmarks/clients.py) has the same [prompt and two MCP tools](../benchmarks/dojo/agent.py). It submits one sequence of up to 32 steps, choosing arms, targets, grasp angles, repeats and returns. The 83-second deadline includes client startup. Token counters differ between providers. Agent labels identify client–model pairs.
 - **System 1** uses the actual rharness Fleet to validate and dispatch dependent actions under an exclusive workspace lock. The [direct policy](../benchmarks/dojo/skills.py) projects the selected pixel onto the estimated surface. The centered policy first tries the centroid of a compact connected region of similar color around that pixel. Both use the same public camera calibration and [URDF-based X5 kinematics](../benchmarks/dojo/motion.py). The driver samples at 25 Hz. A new observation checks terminal joint error before the next skill starts.
@@ -48,6 +48,26 @@ First check that the simulator can deliver a real observation. Open the resultin
 
 For one scored cell use the same command with `--count 3 --seed 0` in place of `--frame-only` and a new output path such as `evidence/single/codex-direct`. The [client adapters](../benchmarks/clients.py) select Codex (`codex`), Claude Code (`claude`) or Antigravity (`agy`). To add another client, give it the same two MCP tools and observation budget. Record the exact client and model identifier. Keep provider credentials on the host that runs the client.
 
+### Run Towers with closed-loop planning
+
+After the one-frame check, pass `--closed-loop` to give the agent fresh images after every skill. Use a new output directory per client, model, effort and controller. For example, run the three seed-zero layouts with Sol.
+
+```sh
+.venv/bin/python -m benchmarks.dojo.run --dojo "$DOJO" --sim-python "$SIM_PYTHON" \
+  --task stack_blocks --agent codex --model gpt-6.2-sol --effort medium \
+  --policy direct --seed 0 --count 3 --closed-loop --out evidence/feedback/sol-direct
+.venv/bin/python -m benchmarks.dojo.summary evidence/feedback evidence/feedback.csv
+```
+
+The original experiment remains the default when the flag is omitted. Keep the two modes in separate output directories. Install the matching [deploy adapter](../benchmarks/dojo/deploy.py) even if you already have the pilot version. The policy server announces the mode at reset.
+
+- **Observe and act.** A fresh agent session calls `observe` to see three RGB views, the enlarged head image, instructions and robot state. The [MCP tools](../benchmarks/dojo/feedback.py) accept one `act(revision, step)` at a time. Each action returns a motion receipt and updated images. If the simulator is still moving, `observe` waits for the pending result. A stale revision cannot move the arm again.
+- **Recovery.** The planner can change its target, switch arms, open and park a gripper with `home`, or try a new grasp. An unreachable target returns an error with unchanged images and consumes one choice but zero commands. A completed pick records the commanded grasp depth. Only the camera views let the agent check whether the block moved. The centered controller refines a target in the image used to choose it. Its refinement algorithm and the direct controller's projection are unchanged.
+- **Limits.** There is no planning deadline in this mode. The adapter polls one ongoing decision in short WebSocket calls while the simulator stays paused. A decision can outlast a request. The 32-skill limit, RoboDojo's command budget (550 for Towers), execution watchdogs and provider limits still apply. The simulator can end an episode partway through a skill. The last packet then contains a terminal view and admits no further actions.
+- **Evidence.** The judge still owns the score and success flag. In each trial, inspect `turns/00.npz` and subsequent views, the matching JSON decisions and `agent.json` for image digests and timestamps. The last packet has either a stop reply or the terminal flag. The summary cross-checks packet hashes, actions, command counts and motion receipts. Elapsed time for a closed-loop client includes waiting for motion and exchanging observations. Pilot client time ended before motion began.
+
+A paired comparison with the original pilot changes both the observation schedule and the time available to the client. It measures the combined change. Check the same layout, controller, client, model and effort on both sides, including timeouts in the original denominator.
+
 ### Comparing the max-effort models
 
 The [max-effort comparison](robodojo-max.md) covers 24 live episodes and a separate diagnostic with two archived scenes.
@@ -63,7 +83,7 @@ For the split-host setup, pass the same selection to `decide(agent, obs, model=m
 
 To reproduce the 24 live trials using the loop below, filter the pilot matrix to Codex and Claude in the existing order, change each run key's `rd` prefix to `mx`, and add the matching `--model` and `--effort` options. Supply this filtered matrix to the summary. Use a fresh output directory.
 
-Use distinct run directories for separate comparisons. Keep the 83-second cutoff for comparisons with the pilot. More reasoning can take longer than that, and a timed-out trial still counts. Record any longer planning diagnostics separately. A plan generated from a saved observation is only evidence of planning until a simulator executes it.
+Use distinct run directories for separate comparisons. Keep the 83-second cutoff when reproducing the original one-plan experiment. A timed-out trial still counts. Record any longer planning diagnostics separately. A plan generated from a saved observation is only evidence of planning until a simulator executes it.
 
 ### Running the original pilot
 
@@ -91,9 +111,13 @@ The summary verifies episode counts, layout matching within each task, agent ide
 
 The pilot used a Mac for the three authenticated clients and a Linux NVIDIA host for the simulator and Fleet. With a split setup, launch `benchmarks.dojo.server --agent exchange` on the simulator host with `--policy`, `--urdf` and a new `--out` directory. Bind to loopback and point RoboDojo's client to that policy port. The [launcher](../benchmarks/dojo/run.py) shows the exact client arguments. The CLI launcher above uses the same protocol with all processes on one workstation.
 
+For open-loop trials, use the following exchange.
+
 1. For each new trial directory, wait for `start.png`. Transfer `obs.npz` to the agent host. It contains the public RGB views, robot state and instructions. Keep model credentials local.
 2. Call `decide(agent, load_obs(path))` asynchronously. Append `order` (the zero-based episode index) and `digest` (hex SHA-256 of the unmodified archive). Send the resulting JSON to that trial's `decision.json`. Publish atomically if possible. Preserve the trial UUID across reconnects.
 3. The server waits up to 110 seconds. Reserve transfer time around the 83-second client budget. On a stalled status read, reconnect to the same run, check for an existing decision and never dispatch a second plan. An exchange that misses its deadline without delivering the observation has no model result. Keep both logs and the unmodified simulator output if this happens.
+
+For closed-loop trials, add `--closed-loop` to the exchange server. On the client host call [`play(agent, exchange, model=..., effort=...)`](../benchmarks/dojo/feedback.py) once per trial. Implement `Exchange.read(revision)` by waiting for and transferring the exact bytes of `turns/NN.npz` from that trial. Implement `Exchange.write(revision, reply)` by atomically publishing `turns/NN.json` in the same directory. Use two-digit, zero-based revision numbers. On reconnect verify an existing reply byte for byte before acknowledging it. A missing or corrupt transfer is an infrastructure error. Record the returned session result as `agent.json`, adding the trial's zero-based `order` and SHA-256 `digest` of the original `obs.npz`. Keep the client host connected throughout execution.
 
 On the tested T4, the vendor's GLX Vulkan loader failed to enumerate the GPU. Using NVIDIA user-space libraries matching the installed driver, the NVIDIA EGL vendor manifest and an EGL-backed Vulkan ICD allowed `vulkaninfo --summary` to identify the T4. Verify the physical GPU before starting Isaac. Set `MPLBACKEND=Agg` for headless runs so inherited notebook settings cannot break the Isaac Lab task import. Install system FFmpeg with libx264. The [first launch compiles shaders](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/install_container.html). Preserve the cache between probes, check for actual rendering, and inspect all three images before scoring. A healthy startup log alone cannot verify a camera.
 

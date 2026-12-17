@@ -56,7 +56,7 @@ def _judge(path, count):
     return records
 
 
-def _motion(trial, policy, plan):
+def _motion(trial, policy, plan, *, allow_empty=False):
     path = trial / "motion.json"
     if not path.exists():
         if plan and not (trial / "rejected.txt").exists():
@@ -70,7 +70,7 @@ def _motion(trial, policy, plan):
         )
     log = _read(path)
     chunks = log["motions"]
-    if not plan or log["policy"] != policy or len(chunks) > len(plan):
+    if (not plan and not allow_empty) or log["policy"] != policy or len(chunks) > len(plan):
         raise ValueError(f"{path}: motion does not match policy or plan")
     for i, chunk in enumerate(chunks):
         if (chunk["robot"], chunk["skill"]) != (plan[i]["arm"], plan[i]["op"]):
@@ -85,6 +85,70 @@ def _motion(trial, policy, plan):
         acknowledged_chunks=acknowledged,
         planned_commands=sum(m["commands"] for m in chunks),
         observations=log["observations"],
+    )
+
+
+def _feedback(trial, decision, policy):
+    """Reconcile every choice with its camera packet and any resulting motion."""
+    import numpy as np
+
+    turns = decision["turns"]
+    folder = trial / "turns"
+    if not 1 <= len(turns) <= 33 or len(list(folder.glob("*.npz"))) != len(turns):
+        raise ValueError(f"{trial}: missing or extra camera turns")
+    steps, counts = [], []
+    commands = 0
+    for i, turn in enumerate(turns):
+        packet = folder / f"{i:02}.npz"
+        digest = hashlib.sha256(packet.read_bytes()).hexdigest()
+        with np.load(packet, allow_pickle=False) as archive:
+            receipt = json.loads(str(archive["feedback"]))
+            if i == 0:
+                with np.load(trial / "obs.npz", allow_pickle=False) as initial:
+                    if any(not np.array_equal(initial[k], archive[k]) for k in initial):
+                        raise ValueError(f"{trial}: initial observation changed")
+        if (
+            turn["digest"] != digest
+            or receipt["revision"] != i
+            or any(turn.get(k) != v for k, v in receipt.items())
+        ):
+            raise ValueError(f"{trial}: mismatched observation at turn {i}")
+        last = i == len(turns) - 1
+        reply = folder / f"{i:02}.json"
+        if turn["terminal"]:
+            if not last or reply.exists():
+                raise ValueError(f"{trial}: action after terminal observation")
+        elif _read(reply) != dict(revision=i, digest=digest, step=turn.get("step")):
+            raise ValueError(f"{trial}: action differs from the recorded decision")
+        if last and "step" in turn:
+            raise ValueError(f"{trial}: missing post-action observation")
+        if not last and ("step" not in turn or "shown_s" not in turn):
+            raise ValueError(f"{trial}: incomplete action or unobserved decision")
+        if turn["commands"] < commands or (i == 0 and turn["commands"]):
+            raise ValueError(f"{trial}: invalid command order")
+        if i:
+            if turn["commands"] > commands:
+                steps.append(turns[i - 1]["step"])
+                counts.append(turn["commands"] - commands)
+            elif turn["last_motion"]["status"] == "succeeded":
+                raise ValueError(f"{trial}: successful motion without any commands")
+        commands = turn["commands"]
+    if not steps and not (trial / "motion.json").exists():
+        motion = _motion(trial, policy, [])
+    else:
+        motion = _motion(trial, policy, steps, allow_empty=True)
+        if motion["chunks"] != len(steps) or motion["observations"] != commands + 1:
+            raise ValueError(f"{trial}: inconsistent feedback and motion counts")
+        for i, count in enumerate(counts, 1):
+            planned = len(_read(trial / f"chunk-{i:02}.json"))
+            interrupted = i == len(counts) and turns[-1]["terminal"] and count < planned
+            if count != planned and not interrupted:
+                raise ValueError(f"{trial}: incomplete nonterminal motion")
+    return dict(
+        **motion,
+        views=sum("shown_s" in t for t in turns),
+        rejected=len(turns) - 1 - len(steps),
+        executed_commands=commands,
     )
 
 
@@ -110,14 +174,18 @@ def _episodes(folder, config):
         for field in ("model", "effort"):
             if field in config and decision.get(field) != config[field]:
                 raise ValueError(f"{trial}: mismatched client {field}")
-        plan = decision["plan"]
         error = decision.get("error", "")
-        if (
-            not isinstance(plan, list)
-            or bool(plan) == bool(error)
-            or not _number(decision["elapsed_s"])
-        ):
+        if not _number(decision["elapsed_s"]) or config.get("mode") != decision.get("mode"):
             raise ValueError(f"{trial}: invalid decision")
+        if config.get("mode") == "closed-loop":
+            motion = _feedback(trial, decision, config["policy"])
+            step_count = len(decision["turns"]) - 1
+        else:
+            plan = decision["plan"]
+            if not isinstance(plan, list) or bool(plan) == bool(error):
+                raise ValueError(f"{trial}: invalid decision")
+            step_count = len(plan)
+            motion = _motion(trial, config["policy"], plan)
         record = records[order]
         trials[order] = dict(
             key=config["key"],
@@ -135,9 +203,9 @@ def _episodes(folder, config):
             score=100 * record["score"],
             elapsed_s=decision["elapsed_s"],
             calls=len(decision["calls"]),
-            plan_steps=len(plan),
+            plan_steps=step_count,
             agent_error=error,
-            **_motion(trial, config["policy"], plan),
+            **motion,
         )
     if len(trials) != count:
         raise ValueError(f"{folder}: missing driver trials")
@@ -162,12 +230,16 @@ def rows(directory: Path, matrix: Path | None = None) -> list[dict]:
             raise ValueError(f"{folder}: mismatched run key")
         design.append([c[k] for k in ("key", "task", "agent", "policy", "count")])
         episodes = _episodes(folder, c)
+        if output and ("views" in output[0]) != ("views" in episodes[0]):
+            raise ValueError("Keep open-loop and closed-loop summaries separate")
+        # A feedback comparison may run the same CLI at two explicitly selected settings.
+        client = (c["agent"], c.get("effort") if c.get("mode") == "closed-loop" else None)
         for item in episodes:
             selection = item["model"], item["effort"]
-            if models.setdefault(c["agent"], selection) != selection:
+            if models.setdefault(client, selection) != selection:
                 raise ValueError(f"{folder}: inconsistent agent model or effort")
         group = layouts.setdefault((c["task"], c["seed"]), {})
-        pair = (c["agent"], c["policy"])
+        pair = (client, c["policy"])
         if pair in group:
             raise ValueError(f"{folder}: duplicate agent/policy run")
         group[pair] = {e["layout_id"] for e in episodes}

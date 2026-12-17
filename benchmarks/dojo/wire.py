@@ -13,6 +13,8 @@ from typing import Any, Literal, Protocol
 
 import numpy as np
 
+POLL_INTERVAL_S = 20
+
 
 class Policy(Protocol):
     def reset(self) -> None | Awaitable[None]: ...
@@ -51,14 +53,24 @@ class _Model:
         self._schema = schema
         self._ready = False
         self._obs: dict | None = None
+        self._pending: asyncio.Task | None = None
 
-    async def reset(self) -> None:
+    async def reset(self) -> dict | None:
+        if self._pending is not None:
+            self._pending.cancel()
+            await asyncio.gather(self._pending, return_exceptions=True)
+            self._pending = None
         self._ready = False
         self._obs = None
         await _invoke(self._policy.reset)
         self._ready = True
+        if getattr(self._policy, "closed_loop", False):
+            return {"closed_loop": True}
+        return None
 
     async def update_obs(self, obs: dict) -> None:
+        if self._pending is not None:
+            raise ValueError("Cannot advance the simulator during a pending decision")
         self._obs = None
         if not self._ready:
             raise ValueError("Reset the policy before sending observations")
@@ -82,6 +94,25 @@ class _Model:
         if observe is not None:
             await _invoke(observe, obs)
         self._obs = obs
+
+    async def poll_action(self, terminal=False) -> dict:
+        """Keep one prediction alive across short WebSocket requests while physics is paused."""
+        if self._pending is None:
+            self._pending = asyncio.create_task(
+                self._end_episode() if terminal else self.get_action()
+            )
+        done, _ = await asyncio.wait({self._pending}, timeout=POLL_INTERVAL_S)
+        if not done:
+            return {"pending": True}
+        task, self._pending = self._pending, None
+        return {"pending": False, "actions": task.result()}
+
+    async def _end_episode(self) -> None:
+        """Forward a terminal observation without asking for another action."""
+        if self._obs is None:
+            raise ValueError("Expected a fresh terminal observation")
+        obs, self._obs = self._obs, None
+        await _invoke(self._policy.end_episode, obs)
 
     async def get_action(self) -> list[dict] | None:
         if self._obs is None:

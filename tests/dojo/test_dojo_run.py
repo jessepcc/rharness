@@ -66,6 +66,7 @@ cp r1/judge/_result.json "$target/"
         seed=2,
         count=2,
         frame_only=False,
+        closed_loop=False,
     )
 
 
