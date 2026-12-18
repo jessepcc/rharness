@@ -50,6 +50,8 @@ For one scored cell use the same command with `--count 3 --seed 0` in place of `
 
 ### Run Towers with closed-loop planning
 
+The [paired results](robodojo-feedback.md) show how the agents handled missed placements and unreachable targets on the original stacking layouts.
+
 After the one-frame check, pass `--closed-loop` to give the agent fresh images after every skill. Use a new output directory per client, model, effort and controller. For example, run the three seed-zero layouts with Sol.
 
 ```sh
