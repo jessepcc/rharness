@@ -40,6 +40,12 @@ Add the following server in `.agents/mcp_config.json` in the checkout. Merge the
 
 To use a global entry instead, run `agy mcp add --type http rharness http://127.0.0.1:8000/mcp`. Remove only the entry you added. See [Antigravity MCP](https://antigravity.google/docs/mcp/).
 
+### DeepSeek Harness
+
+In Settings, add a server named `rharness` through the [MCP manager](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-manager/README.md). Choose Streamable HTTP, enter `http://127.0.0.1:8000/mcp`, and leave headers empty for this local simulator. Probe the entry and enable it. The [MCP client](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/mcp.md) discovers the robot tools directly. Desktop screen and mouse access are unnecessary. This setup follows the upstream documentation and has not been tested with the local app.
+
+For [RoboDojo](robodojo.md), use the benchmark launcher. It creates a new, short-lived MCP endpoint for each agent decision. The pilot includes CLI adapters for Codex, Claude Code and Antigravity. Adding a different harness requires a client adapter, a model that can process the RGB views, and a new experimental label.
+
 ### Check the connection
 
 > Use only the rharness MCP tools. List the online robots, read the current world state, and tell me the seed and where the parcel is. Leave it there.

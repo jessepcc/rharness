@@ -1,0 +1,31 @@
+key,baseline,layout,policy,agent,model,effort,open_score,closed_score,open_success,closed_success,open_error,closed_error,open_client_s,closed_session_s,first_action_s,closed_exchange_s,closed_views,attempts,moved,rejected,ik_rejections,updated_after_rejection,executed_commands,camera_mae_max
+fbrd0105,rd0105,0,direct,codex,gpt-6.2-sol,medium,15.0,100.0,0,1,,,56.15,290.04,21.44,191.41,8,7,7,0,0,0,254,1.0469
+fbrd0105,rd0105,1,direct,codex,gpt-6.2-sol,medium,15.0,100.0,0,1,,,43.33,193.72,21.387,115.39,6,5,5,0,0,0,163,1.2347
+fbrd0105,rd0105,2,direct,codex,gpt-6.2-sol,medium,15.0,15.0,0,0,,,58.97,414.32,19.398,219.25,16,15,5,10,10,10,172,1.0515
+fbrd0101,rd0101,0,direct,claude,claude-sonnet-5-5,medium,0.0,100.0,0,1,,,17.41,274.0,12.367,190.8,10,9,9,0,0,0,317,1.0899
+fbrd0101,rd0101,1,direct,claude,claude-sonnet-5-5,medium,15.0,100.0,0,1,,,16.35,233.1,12.691,162.08,9,8,8,0,0,0,247,1.0076
+fbrd0101,rd0101,2,direct,claude,claude-sonnet-5-5,medium,0.0,0.0,0,0,,,15.39,476.24,13.565,331.09,20,19,13,6,6,6,452,1.4453
+fbmx0105,mx0105,0,direct,codex,gpt-6.3-astra,max,0.0,100.0,0,1,timeout,,83.19,250.06,94.383,105.73,6,5,5,0,0,0,171,0.7701
+fbmx0105,mx0105,1,direct,codex,gpt-6.3-astra,max,0.0,100.0,0,1,timeout,,83.21,215.95,50.728,107.03,6,5,5,0,0,0,164,1.029
+fbmx0105,mx0105,2,direct,codex,gpt-6.3-astra,max,0.0,100.0,0,1,timeout,,83.17,665.15,49.696,313.65,17,16,12,4,4,4,442,1.2517
+fbrd0103,rd0103,0,direct,agy,gemini-4-neon-medium,medium,0.0,100.0,0,1,timeout,,83.21,632.09,45.449,252.69,12,11,11,0,0,0,398,0.7392
+fbrd0103,rd0103,1,direct,agy,gemini-4-neon-medium,medium,0.0,100.0,0,1,timeout,,83.16,282.29,64.743,105.56,6,5,5,0,0,0,164,1.1039
+fbrd0103,rd0103,2,direct,agy,gemini-4-neon-medium,medium,0.0,15.0,0,0,timeout,,83.16,946.62,53.808,357.82,21,20,14,6,6,6,530,1.2542
+fbmx0101,mx0101,0,direct,claude,claude-opus-5-5,max,0.0,100.0,0,1,timeout,,83.24,1547.67,136.933,149.81,8,7,7,0,0,0,243,0.2318
+fbmx0101,mx0101,1,direct,claude,claude-opus-5-5,max,0.0,100.0,0,1,timeout,,83.23,1134.1,168.087,104.24,6,5,5,0,0,0,168,1.0531
+fbmx0101,mx0101,2,direct,claude,claude-opus-5-5,max,0.0,15.0,0,0,timeout,CLI exited with 1,83.17,1238.91,352.841,71.84,4,3,2,1,1,0,89,1.1646
+fbmx0104,mx0104,0,centered,claude,claude-opus-5-5,max,0.0,0.0,0,0,timeout,CLI exited with 1,83.13,8.86,,2.33,0,0,0,0,0,0,0,0.1701
+fbmx0104,mx0104,1,centered,claude,claude-opus-5-5,max,0.0,0.0,0,0,timeout,CLI exited with 1,83.14,482.98,,2.86,0,0,0,0,0,0,0,1.1991
+fbmx0104,mx0104,2,centered,claude,claude-opus-5-5,max,0.0,15.0,0,0,timeout,,83.23,2199.18,326.569,106.56,9,8,3,5,5,4,99,1.0396
+fbrd0100,rd0100,0,centered,agy,gemini-4-neon-medium,medium,0.0,100.0,0,1,timeout,,83.19,548.19,43.861,231.8,12,11,11,0,0,0,390,0.4413
+fbrd0100,rd0100,1,centered,agy,gemini-4-neon-medium,medium,0.0,100.0,0,1,timeout,,83.19,218.36,47.773,101.64,6,5,5,0,0,0,163,1.0492
+fbrd0100,rd0100,2,centered,agy,gemini-4-neon-medium,medium,0.0,15.0,0,0,timeout,,83.17,472.93,39.459,174.53,13,12,5,7,7,6,207,1.1464
+fbmx0102,mx0102,0,centered,codex,gpt-6.3-astra,max,0.0,100.0,0,1,timeout,,83.22,208.4,45.115,114.77,6,5,5,0,0,0,176,0.2254
+fbmx0102,mx0102,1,centered,codex,gpt-6.3-astra,max,0.0,100.0,0,1,timeout,,83.19,201.22,51.259,99.06,6,5,5,0,0,0,165,1.0877
+fbmx0102,mx0102,2,centered,codex,gpt-6.3-astra,max,0.0,100.0,0,1,timeout,,83.23,523.43,42.12,263.8,16,15,10,5,5,5,381,1.132
+fbrd0104,rd0104,0,centered,claude,claude-sonnet-5-5,medium,15.0,15.0,0,0,,,15.61,361.58,6.809,292.32,14,13,13,0,0,0,471,0.0951
+fbrd0104,rd0104,1,centered,claude,claude-sonnet-5-5,medium,15.0,15.0,0,0,,,15.42,363.99,7.371,300.49,15,14,14,0,0,0,481,1.0406
+fbrd0104,rd0104,2,centered,claude,claude-sonnet-5-5,medium,15.0,15.0,0,0,,,15.64,213.98,6.411,147.88,11,10,5,5,5,4,164,1.152
+fbrd0102,rd0102,0,centered,codex,gpt-6.2-sol,medium,15.0,100.0,0,1,,,47.55,297.25,16.016,193.9,10,9,9,0,0,0,310,0.2783
+fbrd0102,rd0102,1,centered,codex,gpt-6.2-sol,medium,15.0,100.0,0,1,,,42.58,222.61,18.882,146.12,8,7,7,0,0,0,231,1.0371
+fbrd0102,rd0102,2,centered,codex,gpt-6.2-sol,medium,15.0,100.0,0,1,,,42.5,694.89,15.015,439.65,31,30,15,15,15,15,538,1.0399

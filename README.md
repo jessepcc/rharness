@@ -56,6 +56,14 @@ The [workcell model](rharness/assets/relay.json) specifies mechanical geometry a
 
 The default mode offers both dispatch paths, single skills, discovery, snapshots, cancellation and event-driven verification. The activity panel shows observed tool calls. The displayed agent name is an operator-supplied label.
 
+## Evaluate manipulation with RoboDojo
+
+[Run an agent and policy comparison](docs/robodojo.md) with the official dual ARX X5 simulator. A vision-capable agent submits a plan through MCP, rharness schedules the arm skills and RoboDojo grades the physical outcome. This optional benchmark requires a separate NVIDIA Isaac Sim environment. The [36-episode pilot](docs/robodojo-pilot.md) compares Codex, Claude Code and Antigravity on button pressing and stacking.
+
+The [max-effort follow-up](docs/robodojo-max.md) compares GPT-6.3 Astra and Claude Opus 5.5 on the same layouts. It separates the 24 live trials under the original 83-second deadline from a longer replay experiment.
+
+In the [closed-loop Towers experiment](docs/robodojo-feedback.md), each agent can inspect new camera views, change its next move and retry a missed grasp. [Run with `--closed-loop`](docs/robodojo.md#run-towers-with-closed-loop-planning) to remove the planning deadline and keep the original motion budget.
+
 ## Coordinate different robots
 
 In the [interactive apartment](docs/interactive.md), a SCARA arm finds a cyan block from camera pixels, places it in a bin and parks. Only then can a mobile vacuum enter the shared desk zone. A Python program or an external MCP client can make the decisions. Both use the same validated operations. The server runs locally without a model.

@@ -170,6 +170,24 @@ def test_benchmark_uses_temporary_client_settings(agent, tmp_path):
     assert response(agent, raw) == ("ok", usage)
 
 
+@pytest.mark.parametrize("agent,model", [("codex", "gpt-6.3-astra"), ("claude", "claude-opus-5-5")])
+def test_benchmark_effort_is_per_invocation(agent, model, tmp_path):
+    args = (agent, model, "http://127.0.0.1:19234/mcp", "plan", tmp_path)
+    for effort in ("max", "medium"):
+        cmd = command(*args, **({"effort": "max"} if effort == "max" else {}))
+        if agent == "codex":
+            assert cmd[cmd.index("-m") + 1] == model
+            assert f'model_reasoning_effort="{effort}"' in cmd
+        else:
+            assert cmd[cmd.index("--model") + 1] == model
+            assert cmd[cmd.index("--effort") + 1] == effort
+
+
+def test_reject_unsupported_effort(tmp_path):
+    with pytest.raises(ValueError, match="Antigravity"):
+        command("agy", "example", "unused", "plan", tmp_path, effort="max")
+
+
 @pytest.mark.parametrize(
     "flags",
     [

@@ -32,6 +32,10 @@ jobs:
           test "$(uname -m)" = arm64
           python3 -c 'import platform; assert platform.machine() == "arm64"'
           node -e 'require("node:assert").strictEqual(process.arch, "arm64")'
+      - name: Install optional RoboDojo policy dependencies for offline checks
+        run: |
+          make setup
+          .venv/bin/python -m pip install -e '.[dojo]'
       - run: make check
       - name: Install the release wheel outside the checkout
         if: runner.os == 'Linux'
@@ -67,4 +71,11 @@ jobs:
           source install/setup.bash
           cd ..
           python -c 'import rclpy, rharness_demo.node; from rharness_interfaces.action import ExecuteSkill'
-          python -m pytest -q tests/test_ros_e2e.py
+          # Keep system pytest plugins from the ROS overlay out of test discovery.
+          export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+          python -m pytest -p pytest_asyncio.plugin -q tests/test_ros_e2e.py --junitxml=ros-results.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+          cases = ElementTree.parse("ros-results.xml").findall(".//testcase")
+          assert len(cases) >= 2 and all(c.find("skipped") is None for c in cases)
+          PY
