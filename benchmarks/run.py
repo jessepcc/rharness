@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import json
 import logging
-import socket
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from itertools import product
@@ -12,9 +11,8 @@ from pathlib import Path
 from random import Random
 from time import monotonic
 
-import uvicorn
-
 from benchmarks.clients import MODELS, invoke
+from benchmarks.server import serve_mcp
 from rharness.fleet import Fleet
 from rharness.mcp_server import create_mcp
 from rharness.relay import RelayBackend
@@ -77,23 +75,8 @@ class TrialFleet(Fleet):
 @asynccontextmanager
 async def endpoint(fleet: Fleet, mode: str):
     # MCP only. The dashboard and REST route preview must not be available to the planner.
-    app = create_mcp(fleet, control=mode).streamable_http_app()
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        server = uvicorn.Server(uvicorn.Config(app, log_level="error", timeout_graceful_shutdown=2))
-        task = asyncio.create_task(server.serve(sockets=[sock]))
-        try:
-            async with asyncio.timeout(10):
-                while not server.started:
-                    if task.done():
-                        await task
-                        raise RuntimeError("MCP endpoint failed to start")
-                    await asyncio.sleep(0.01)
-            yield f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
-        finally:
-            fleet.begin_shutdown()
-            server.should_exit = True
-            await task
+    async with serve_mcp(create_mcp(fleet, control=mode), on_shutdown=fleet.begin_shutdown) as url:
+        yield url
 
 
 def score(fleet: TrialFleet, initial: dict, result: dict, started: datetime) -> dict:

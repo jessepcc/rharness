@@ -9,42 +9,11 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .contracts import Contract, Mode, Plan
+from .contracts import Plan
 from .fleet import Fleet
-from .interactive import InteractiveBackend
 from .mcp_server import Control, create_mcp
-from .relay import RelayBackend
-from .sim import ARM, SimBackend
-
-
-class TargetInput(Contract):
-    destination: str
-
-
-class PadInput(Contract):
-    station: str
-    blocked: bool
-
-
-class ShuffleInput(Contract):
-    seed: int | None = Field(default=None, ge=0, lt=2**31)
-
-
-class ModeInput(Contract):
-    mode: Mode
-
-
-class RecordInput(Contract):
-    enabled: bool
-
-
-class LeaderInput(Contract):
-    dx: float = Field(default=0, ge=-0.05, le=0.05)
-    dy: float = Field(default=0, ge=-0.05, le=0.05)
-    grip: bool | None = None
 
 
 def _same_origin(request: Request | WebSocket) -> bool:
@@ -86,11 +55,11 @@ def create_app(
     async def invalid(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
-    if isinstance(fleet.backend, InteractiveBackend):
+    install_routes = getattr(fleet.backend, "install_routes", None)
+    if not getattr(fleet.backend, "console_ui", True):
         # No alternate control routes, restore/reset, or operator telemetry for this condition.
-        from .interaction_api import install_ingress
-
-        install_ingress(app, fleet.backend.sensors)
+        if install_routes is not None:
+            install_routes(app, fleet, controls)
         app.router.routes.extend(transport.routes)
         return app
 
@@ -165,43 +134,6 @@ def create_app(
     async def dispatch(plan: Plan):
         return fleet.dispatch(plan).view()
 
-    if isinstance(fleet.backend, RelayBackend):
-        relay = fleet.backend
-
-        @app.post("/api/relay/target")
-        async def target(body: TargetInput):
-            await relay.target(body.destination)
-            return relay.telemetry()["relay"]
-
-        @app.post("/api/relay/pad")
-        async def pad(body: PadInput):
-            await relay.pad(body.station, body.blocked)
-            return relay.telemetry()["relay"]
-
-        @app.post("/api/relay/shuffle")
-        async def shuffle(body: ShuffleInput):
-            await relay.shuffle(body.seed)
-            return relay.telemetry()["relay"]
-
-    @app.post("/api/demo")
-    async def demo():
-        if isinstance(fleet.backend, RelayBackend):
-            return (await fleet.backend.deliver()).view()
-        if controls.locked() or any(r.status == "running" for r in fleet.runs.values()):
-            raise ValueError("Finish the current mission first")
-        async with controls:
-            if isinstance(fleet.backend, SimBackend):
-                if fleet.resources()[0]:
-                    raise ValueError("Cannot reset an occupied scene")
-                fleet.resetting = True
-                try:
-                    await fleet.backend.reset()
-                finally:
-                    fleet.resetting = False
-            from .apartment import DEMO
-
-            return fleet.dispatch(DEMO).view()
-
     @app.post("/api/runs/{run_id}/tasks/{task_id}/cancel")
     async def cancel_task(run_id: str, task_id: str):
         return fleet.cancel(run_id, task_id).view()
@@ -210,57 +142,8 @@ def create_app(
     async def cancel_run(run_id: str):
         return fleet.cancel(run_id).view()
 
-    def simulation(robot: str) -> SimBackend:
-        if not isinstance(fleet.backend, SimBackend) or robot != ARM:
-            raise HTTPException(404, "Only available for the simulated arm")
-        if robot in fleet.quarantine:
-            raise ValueError("Arm is quarantined")
-        return fleet.backend
-
-    def update_recording(sim: SimBackend) -> None:
-        r = fleet.robots[ARM]
-        r.recording, r.samples = sim.recording, len(sim.samples)
-        fleet.changed()
-
-    @app.post("/api/robots/{robot}/mode")
-    async def mode(robot: str, body: ModeInput):
-        async with controls:
-            sim = simulation(robot)
-            if fleet.resources()[1].get("desk") not in (None, robot):
-                raise ValueError("Desk occupied by another robot")
-            sim.mode(body.mode)
-            update_recording(sim)
-            fleet.emit("mode", f"{robot} · {body.mode}", wake=True)
-            return {"mode": body.mode}
-
-    @app.post("/api/robots/{robot}/leader")
-    async def leader(robot: str, body: LeaderInput):
-        async with controls:
-            sim = simulation(robot)
-            await sim.leader(body.dx, body.dy, body.grip)
-            update_recording(sim)
-            return {"samples": len(sim.samples)}
-
-    @app.post("/api/robots/{robot}/record")
-    async def record(robot: str, body: RecordInput):
-        async with controls:
-            sim = simulation(robot)
-            sim.record(body.enabled)
-            update_recording(sim)
-            return {"recording": sim.recording}
-
-    @app.get("/api/robots/{robot}/recording")
-    async def recording(robot: str):
-        return JSONResponse(
-            {"robot": robot, "samples": simulation(robot).samples},
-            headers={"Content-Disposition": 'attachment; filename="demonstration.json"'},
-        )
-
-    @app.post("/api/robots/{robot}/fault")
-    async def fault(robot: str):
-        simulation(robot).fault(robot)
-        fleet.emit("safety", f"Fault injected · {robot}", wake=True)
-        return {"robot": robot}
+    if install_routes is not None:
+        install_routes(app, fleet, controls)
 
     app.router.routes.extend(transport.routes)
     if web_root is None:

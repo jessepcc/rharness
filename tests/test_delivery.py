@@ -75,3 +75,44 @@ def test_cost_tracks_station_positions_and_arbitrary_new_capabilities():
     fleet.append(carrier("mobile", "shelf", "desk"))
     route = DeliveryGraph(changed, fleet, set()).route("shelf", "desk")
     assert len(route) == 1 and route[0].robot == "mobile"
+
+
+def test_weighted_dijkstra_self_route_and_deterministic_tie_breaking():
+    # Three shorter hops (total 3.0) must beat two longer hops (total 2 * sqrt(1 + 9) > 6.3).
+    detour_stations = [
+        Station("start", "Start", (0, 0, 0)),
+        Station("hop1", "Hop 1", (1, 0, 0)),
+        Station("hop2", "Hop 2", (2, 0, 0)),
+        Station("long_via", "Long Via", (1.5, 3, 0)),
+        Station("end", "End", (3, 0, 0)),
+    ]
+    fleet = [
+        carrier("r_detour_in", "start", "long_via"),
+        carrier("r_detour_out", "long_via", "end"),
+        carrier("r_short_1", "start", "hop1"),
+        carrier("r_short_2", "hop1", "hop2"),
+        carrier("r_short_3", "hop2", "end"),
+    ]
+    graph = DeliveryGraph(detour_stations, fleet, set())
+    assert graph.route("start", "start") == []
+    assert [t.target for t in graph.route("start", "end")] == ["hop1", "hop2", "end"]
+
+    # Equal-cost multi-hop tie-breaking and parallel-edge tie-breaking are order-independent.
+    stations = [
+        Station("start", "Start", (0, 0, 0)),
+        Station("via_a", "Via A", (1, 1, 0)),
+        Station("via_b", "Via B", (1, -1, 0)),
+        Station("end", "End", (2, 0, 0)),
+    ]
+    symmetric = [
+        carrier("z_bot", "start", "via_b"),
+        carrier("z_bot_out", "via_b", "end"),
+        carrier("b_bot", "start", "via_a"),
+        carrier("a_bot", "start", "via_a", skill="alt_place"),
+        carrier("out_bot", "via_a", "end"),
+    ]
+    forward = DeliveryGraph(stations, symmetric, set()).route("start", "end")
+    backward = DeliveryGraph(stations, reversed(symmetric), set()).route("start", "end")
+    assert forward == backward
+    assert [t.target for t in forward] == ["via_a", "end"]
+    assert forward[0].robot == "a_bot"

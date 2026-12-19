@@ -331,3 +331,13 @@ class RosBackend:
                 return self._terminal(await asyncio.shield(result_future))
         except Exception as error:
             raise StopUnconfirmed(f"ROS action could not confirm a stop for {robot}") from error
+
+    def install_routes(self, app, fleet: "Fleet", controls) -> None:
+        from .apartment import DEMO
+
+        @app.post("/api/demo")
+        async def demo():
+            if controls.locked() or any(r.status == "running" for r in fleet.runs.values()):
+                raise ValueError("Finish the current mission first")
+            async with controls:
+                return fleet.dispatch(DEMO).view()

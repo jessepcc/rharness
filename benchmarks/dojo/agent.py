@@ -1,21 +1,18 @@
 """Ask one isolated System 2 client for a single open-loop RoboDojo plan."""
 
-import asyncio
 import io
 import json
-import socket
-from contextlib import asynccontextmanager
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Any
 
 import numpy as np
-import uvicorn
 from mcp.server.fastmcp import FastMCP, Image
 from PIL import Image as PILImage
 from PIL import ImageDraw, ImageFont
 from pydantic import Field
 
 from benchmarks.clients import MODELS, invoke
+from benchmarks.server import serve_mcp
 
 from .actions import Step
 from .actions import validate as _validate
@@ -75,13 +72,13 @@ def _image(rgb: PILImage.Image) -> Image:
     return Image(data=buf.getvalue(), format="png")
 
 
-def _observation(obs: dict) -> list:
+def _observation(obs: dict[str, Any]) -> list[Any]:
     state = {
         key: np.asarray(value).tolist()
         for key, value in obs["state"].items()
         if key in STATE_FIELDS
     }
-    content = [
+    content: list[Any] = [
         json.dumps(
             {
                 "instruction": obs["instruction"],
@@ -101,37 +98,22 @@ def _observation(obs: dict) -> list:
     return content
 
 
-@asynccontextmanager
-async def _endpoint(mcp: FastMCP):
-    app = mcp.streamable_http_app()
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        server = uvicorn.Server(uvicorn.Config(app, log_level="error", timeout_graceful_shutdown=2))
-        task = asyncio.create_task(server.serve(sockets=[sock]))
-        try:
-            async with asyncio.timeout(10):
-                while not server.started:
-                    if task.done():
-                        await task
-                        raise RuntimeError("MCP startup failed")
-                    await asyncio.sleep(0.01)
-            yield f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
-        finally:
-            server.should_exit = True
-            await task
-
-
 async def decide(
-    agent: str, obs: dict, limit_s: float = 83, *, model: str | None = None, effort: str = "medium"
-) -> dict:
+    agent: str,
+    obs: dict[str, Any],
+    limit_s: float = 83,
+    *,
+    model: str | None = None,
+    effort: str = "medium",
+) -> dict[str, Any]:
     """Expose only this observation and a write-once plan. Keep no model transcript."""
     model = model or MODELS[agent]
-    calls = []
-    plan = []
+    calls: list[str] = []
+    plan: list[dict[str, Any]] = []
     mcp = FastMCP("relaylab", stateless_http=True, json_response=True)
 
     @mcp.tool(structured_output=False)
-    async def observe() -> list:
+    async def observe() -> list[Any]:
         """Read the task, robot state and three RGB cameras at the initial time."""
         content = _observation(obs)
         calls.append("observe")
@@ -148,7 +130,7 @@ async def decide(
 
     started = monotonic()
     try:
-        async with _endpoint(mcp) as url:
+        async with serve_mcp(mcp) as url:
             result = await invoke(agent, model, url, PROMPT, limit_s, effort=effort)
     except (OSError, TimeoutError, RuntimeError) as exc:
         result = {"error": type(exc).__name__}

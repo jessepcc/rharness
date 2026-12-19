@@ -105,6 +105,7 @@ def run_summary(run: Run) -> dict:
 
 class InteractiveBackend(Simulation):
     name = "interactive"
+    console_ui = False
 
     def __init__(self, *, speed: float = 1.0, sensors: SensorStore | None = None) -> None:
         super().__init__(speed=speed)
@@ -115,6 +116,16 @@ class InteractiveBackend(Simulation):
         self.revision = randbits(48)
         self._turn = asyncio.Lock()
         self._feedback: dict = {}
+
+    def create_mcp(self, fleet: Fleet, *, control: str = "all"):
+        from .interaction_api import interaction_mcp
+
+        return interaction_mcp(fleet, self)
+
+    def install_routes(self, app, fleet: Fleet, controls) -> None:
+        from .interaction_api import install_ingress
+
+        install_ingress(app, self.sensors)
 
     def _create_scene(self):
         from .interactive_scene import InteractiveScene

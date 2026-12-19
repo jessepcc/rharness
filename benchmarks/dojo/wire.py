@@ -95,7 +95,7 @@ class _Model:
             await _invoke(observe, obs)
         self._obs = obs
 
-    async def poll_action(self, terminal=False) -> dict:
+    async def poll_action(self, terminal: bool = False) -> dict[str, Any]:
         """Keep one prediction alive across short WebSocket requests while physics is paused."""
         if self._pending is None:
             self._pending = asyncio.create_task(
@@ -114,7 +114,7 @@ class _Model:
         obs, self._obs = self._obs, None
         await _invoke(self._policy.end_episode, obs)
 
-    async def get_action(self) -> list[dict] | None:
+    async def get_action(self) -> list[dict[str, Any]] | None:
         if self._obs is None:
             raise ValueError("A fresh observation is required")
         obs, self._obs = self._obs, None

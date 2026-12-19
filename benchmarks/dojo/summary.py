@@ -6,24 +6,25 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 
-def _unique(pairs):
+def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     data = dict(pairs)
     if len(data) != len(pairs):
         raise ValueError("Duplicate JSON key")
     return data
 
 
-def _read(path):
+def _read(path: Path) -> Any:
     return json.loads(path.read_text(), object_pairs_hook=_unique)
 
 
-def _number(value, maximum=math.inf):
+def _number(value: Any, maximum: float = math.inf) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= maximum
 
 
-def _judge(path, count):
+def _judge(path: Path, count: int) -> list[dict[str, Any]]:
     result = _read(path)
     if (
         result.get("result_source") in {"simulator_plus_vlm_rubric", "simulator_plus_vlm_posthoc"}
@@ -47,16 +48,18 @@ def _judge(path, count):
             or "error" in item
         ):
             raise ValueError(f"{path}: invalid simulator episode {item}")
-    if len({r["layout_id"] for r in records}) != count:
+    if len({item["layout_id"] for item in records}) != count:
         raise ValueError(f"{path}: duplicate layout")
     for field, scale, key in (("score", 100, "score"), ("success_rate", 1, "success")):
-        expected = scale * sum(r[key] for r in records) / count
+        expected = scale * sum(item[key] for item in records) / count
         if not _number(result[field], scale) or not math.isclose(result[field], expected):
             raise ValueError(f"{path}: inconsistent {field}")
     return records
 
 
-def _motion(trial, policy, plan, *, allow_empty=False):
+def _motion(
+    trial: Path, policy: str, plan: list[dict[str, Any]], *, allow_empty: bool = False
+) -> dict[str, Any]:
     path = trial / "motion.json"
     if not path.exists():
         if plan and not (trial / "rejected.txt").exists():
@@ -76,19 +79,19 @@ def _motion(trial, policy, plan, *, allow_empty=False):
         if (chunk["robot"], chunk["skill"]) != (plan[i]["arm"], plan[i]["op"]):
             raise ValueError(f"{path}: motion does not match step {i}")
     # A terminal simulator step can prevent the next get_action and thus the last receipt.
-    acknowledged = sum("terminal_joint_error_rad" in m for m in chunks)
-    if any("terminal_joint_error_rad" not in m for m in chunks[:-1]):
+    acknowledged = sum("terminal_joint_error_rad" in motion for motion in chunks)
+    if any("terminal_joint_error_rad" not in motion for motion in chunks[:-1]):
         raise ValueError(f"{path}: missing intermediate motion receipt")
     return dict(
         fleet_status=log["run"]["status"],
         chunks=len(chunks),
         acknowledged_chunks=acknowledged,
-        planned_commands=sum(m["commands"] for m in chunks),
+        planned_commands=sum(motion["commands"] for motion in chunks),
         observations=log["observations"],
     )
 
 
-def _feedback(trial, decision, policy):
+def _feedback(trial: Path, decision: dict[str, Any], policy: str) -> dict[str, Any]:
     """Reconcile every choice with its camera packet and any resulting motion."""
     import numpy as np
 
@@ -146,18 +149,18 @@ def _feedback(trial, decision, policy):
                 raise ValueError(f"{trial}: incomplete nonterminal motion")
     return dict(
         **motion,
-        views=sum("shown_s" in t for t in turns),
+        views=sum("shown_s" in turn for turn in turns),
         rejected=len(turns) - 1 - len(steps),
         executed_commands=commands,
     )
 
 
-def _episodes(folder, config):
+def _episodes(folder: Path, config: dict[str, Any]) -> list[dict[str, Any]]:
     count = config["count"]
     if type(count) is not int or count < 1 or type(config["seed"]) is not int:
         raise ValueError(f"{folder}: invalid episode count or seed")
     records = _judge(folder / "judge/_result.json", count)
-    trials = {}
+    trials: dict[int, dict[str, Any]] = {}
     for trial in (folder / "driver/trials").iterdir():
         if not trial.is_dir():
             continue
@@ -219,43 +222,49 @@ def _episodes(folder, config):
     return episodes
 
 
-def rows(directory: Path, matrix: Path | None = None) -> list[dict]:
+def rows(directory: Path, matrix: Path | None = None) -> list[dict[str, Any]]:
     """Join bridge order to the judge's zero-based episode index, never directory order."""
-    output, design, layouts, models = [], [], {}, {}
+    output: list[dict[str, Any]] = []
+    design: list[list[Any]] = []
+    layouts: dict[tuple[str, int], dict[tuple[tuple[str, str | None], str], set[int]]] = {}
+    models: dict[tuple[str, str | None], tuple[str, str]] = {}
     for folder in sorted(directory.iterdir()):
         if not folder.is_dir():
             continue
-        c = _read(folder / "config.json")
-        if folder.name != c["key"]:
+        config = _read(folder / "config.json")
+        if folder.name != config["key"]:
             raise ValueError(f"{folder}: mismatched run key")
-        design.append([c[k] for k in ("key", "task", "agent", "policy", "count")])
-        episodes = _episodes(folder, c)
+        design.append([config[k] for k in ("key", "task", "agent", "policy", "count")])
+        episodes = _episodes(folder, config)
         if output and ("views" in output[0]) != ("views" in episodes[0]):
             raise ValueError("Keep open-loop and closed-loop summaries separate")
         # A feedback comparison may run the same CLI at two explicitly selected settings.
-        client = (c["agent"], c.get("effort") if c.get("mode") == "closed-loop" else None)
+        client = (
+            config["agent"],
+            config.get("effort") if config.get("mode") == "closed-loop" else None,
+        )
         for item in episodes:
             selection = item["model"], item["effort"]
             if models.setdefault(client, selection) != selection:
                 raise ValueError(f"{folder}: inconsistent agent model or effort")
-        group = layouts.setdefault((c["task"], c["seed"]), {})
-        pair = (client, c["policy"])
+        group = layouts.setdefault((config["task"], config["seed"]), {})
+        pair = (client, config["policy"])
         if pair in group:
             raise ValueError(f"{folder}: duplicate agent/policy run")
-        group[pair] = {e["layout_id"] for e in episodes}
+        group[pair] = {episode["layout_id"] for episode in episodes}
         if group[pair] != next(iter(group.values())):
             raise ValueError(f"{folder}: unmatched layouts")
         output.extend(episodes)
     if not output:
         raise ValueError("No runs found")
     if matrix is not None and (
-        sorted(design) != sorted(_read(matrix)) or any(r["seed"] != 0 for r in output)
+        sorted(design) != sorted(_read(matrix)) or any(row["seed"] != 0 for row in output)
     ):
         raise ValueError("Runs do not match the planned seed-zero matrix")
     return output
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("output", type=Path)
@@ -267,8 +276,8 @@ def main():
         data = rows(args.directory, args.matrix)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
-    with args.output.open("w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(data[0]))
+    with args.output.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(data[0]))
         writer.writeheader()
         writer.writerows(data)
 

@@ -6,15 +6,16 @@ import io
 import json
 from pathlib import Path
 from time import monotonic
-from typing import Annotated, Protocol
+from typing import Annotated, Any, Protocol
 
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
 from benchmarks.clients import MODELS, invoke
+from benchmarks.server import serve_mcp
 
 from .actions import Step, validate
-from .agent import STEP_GUIDE, _endpoint, _observation
+from .agent import STEP_GUIDE, _observation
 from .server import load_obs, publish
 
 MCP_WAIT_S = 25
@@ -40,16 +41,16 @@ services. The simulator alone grades the outcome.
 
 class Exchange(Protocol):
     async def read(self, revision: int) -> bytes: ...
-    async def write(self, revision: int, reply: dict) -> None: ...
+    async def write(self, revision: int, reply: dict[str, Any]) -> None: ...
 
 
 class Directory:
     """Same-host exchange. A remote adapter can transfer these exact bytes."""
 
-    def __init__(self, turns: Path):
+    def __init__(self, turns: Path) -> None:
         self.turns = turns
 
-    async def read(self, revision):
+    async def read(self, revision: int) -> bytes:
         path = self.turns / f"{revision:02}.npz"
         while True:
             try:
@@ -57,28 +58,35 @@ class Directory:
             except FileNotFoundError:
                 await asyncio.sleep(0.1)
 
-    async def write(self, revision, reply):
+    async def write(self, revision: int, reply: dict[str, Any]) -> None:
         path = self.turns / f"{revision:02}.json"
         if path.exists():
             raise ValueError("This turn already has a decision")
         publish(path, json.dumps(reply).encode())
 
 
-async def play(agent: str, exchange: Exchange, *, model=None, effort="medium") -> dict:
+async def play(
+    agent: str,
+    exchange: Exchange,
+    *,
+    model: str | None = None,
+    effort: str = "medium",
+) -> dict[str, Any]:
     """No client deadline. Never resubmit a step after a slow or interrupted tool call."""
     model = model or MODELS[agent]
     mcp = FastMCP("relaylab", stateless_http=True, json_response=True)
     lock = asyncio.Lock()
-    turns, calls = [], []
-    pending = None
-    current = None
+    turns: list[dict[str, Any]] = []
+    calls: list[str] = []
+    pending: asyncio.Task[dict[str, Any]] | None = None
+    current: dict[str, Any] | None = None
     seen = False
     started = monotonic()
 
-    def elapsed():
+    def elapsed() -> float:
         return round(monotonic() - started, 3)
 
-    async def advance(reply=None):
+    async def advance(reply: dict[str, Any] | None = None) -> dict[str, Any]:
         if reply is not None:
             await exchange.write(len(turns) - 1, reply)
         packet = await exchange.read(len(turns))
@@ -90,7 +98,7 @@ async def play(agent: str, exchange: Exchange, *, model=None, effort="medium") -
         )
         return obs
 
-    async def views():
+    async def views() -> list[Any]:
         nonlocal pending, current, seen
         if pending is not None:
             # Bound only a single MCP response. The underlying action keeps running.
@@ -99,20 +107,21 @@ async def play(agent: str, exchange: Exchange, *, model=None, effort="medium") -
                 return ["Motion pending. Call observe again. Do not send another action."]
             current = pending.result()
             pending = None
-        content = [json.dumps(current["feedback"]), *_observation(current)]
+        assert current is not None
+        content: list[Any] = [json.dumps(current["feedback"]), *_observation(current)]
         turns[-1].setdefault("shown_s", elapsed())
         seen = True
         return content
 
     @mcp.tool(structured_output=False)
-    async def observe() -> list:
+    async def observe() -> list[Any]:
         """Get the current revision, motion receipt, arm state and three RGB views."""
         async with lock:
             calls.append("observe")
             return await views()
 
     @mcp.tool(structured_output=False)
-    async def act(revision: Annotated[int, Field(strict=True, ge=0)], step: Step) -> list:
+    async def act(revision: Annotated[int, Field(strict=True, ge=0)], step: Step) -> list[Any]:
         """Execute one skill on the current revision. Inspect the returned images or poll observe."""
         nonlocal pending, seen
         async with lock:
@@ -133,7 +142,7 @@ async def play(agent: str, exchange: Exchange, *, model=None, effort="medium") -
     started = monotonic()
     turns[0]["received_s"] = 0
     try:
-        async with _endpoint(mcp) as url:
+        async with serve_mcp(mcp) as url:
             try:
                 result = await invoke(agent, model, url, PROMPT, None, effort=effort)
             except (OSError, RuntimeError) as exc:

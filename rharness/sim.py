@@ -13,11 +13,26 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from PIL import Image
+from pydantic import Field
 
-from .contracts import Feedback, Manifest, Mode, Result, Skill
+from .contracts import Contract, Feedback, Manifest, Mode, Result, Skill
 
 if TYPE_CHECKING:
     from .scene import Scene
+
+
+class ModeInput(Contract):
+    mode: Mode
+
+
+class RecordInput(Contract):
+    enabled: bool
+
+
+class LeaderInput(Contract):
+    dx: float = Field(default=0, ge=-0.05, le=0.05)
+    dy: float = Field(default=0, ge=-0.05, le=0.05)
+    grip: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -315,3 +330,75 @@ class SimBackend(Simulation):
         if robot not in self._active:
             raise ValueError("a running simulated action is required")
         self._faults.add(robot)
+
+    def install_routes(self, app, fleet, controls) -> None:
+        from fastapi import HTTPException
+        from fastapi.responses import JSONResponse
+
+        from .apartment import DEMO
+
+        def simulation(robot: str) -> SimBackend:
+            if robot != ARM:
+                raise HTTPException(404, "Only available for the simulated arm")
+            if robot in fleet.quarantine:
+                raise ValueError("Arm is quarantined")
+            return self
+
+        def update_recording() -> None:
+            r = fleet.robots[ARM]
+            r.recording, r.samples = self.recording, len(self.samples)
+            fleet.changed()
+
+        @app.post("/api/demo")
+        async def demo():
+            if controls.locked() or any(r.status == "running" for r in fleet.runs.values()):
+                raise ValueError("Finish the current mission first")
+            async with controls:
+                if fleet.resources()[0]:
+                    raise ValueError("Cannot reset an occupied scene")
+                fleet.resetting = True
+                try:
+                    await self.reset()
+                finally:
+                    fleet.resetting = False
+                return fleet.dispatch(DEMO).view()
+
+        @app.post("/api/robots/{robot}/mode")
+        async def mode(robot: str, body: ModeInput):
+            async with controls:
+                sim = simulation(robot)
+                if fleet.resources()[1].get("desk") not in (None, robot):
+                    raise ValueError("Desk occupied by another robot")
+                sim.mode(body.mode)
+                update_recording()
+                fleet.emit("mode", f"{robot} · {body.mode}", wake=True)
+                return {"mode": body.mode}
+
+        @app.post("/api/robots/{robot}/leader")
+        async def leader(robot: str, body: LeaderInput):
+            async with controls:
+                sim = simulation(robot)
+                await sim.leader(body.dx, body.dy, body.grip)
+                update_recording()
+                return {"samples": len(sim.samples)}
+
+        @app.post("/api/robots/{robot}/record")
+        async def record(robot: str, body: RecordInput):
+            async with controls:
+                sim = simulation(robot)
+                sim.record(body.enabled)
+                update_recording()
+                return {"recording": sim.recording}
+
+        @app.get("/api/robots/{robot}/recording")
+        async def recording(robot: str):
+            return JSONResponse(
+                {"robot": robot, "samples": simulation(robot).samples},
+                headers={"Content-Disposition": 'attachment; filename="demonstration.json"'},
+            )
+
+        @app.post("/api/robots/{robot}/fault")
+        async def fault(robot: str):
+            simulation(robot).fault(robot)
+            fleet.emit("safety", f"Fault injected · {robot}", wake=True)
+            return {"robot": robot}

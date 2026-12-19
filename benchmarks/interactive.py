@@ -6,7 +6,6 @@ import base64
 import json
 import logging
 import platform
-import socket
 import time
 from contextlib import asynccontextmanager
 from importlib.metadata import version
@@ -14,10 +13,10 @@ from math import dist
 from pathlib import Path
 
 import httpx
-import uvicorn
 from mcp.types import ImageContent
 
 from benchmarks.desk_policy import tidy
+from benchmarks.server import serve_asgi
 from rharness.api import create_app
 from rharness.client import connect
 from rharness.fleet import Fleet
@@ -30,24 +29,17 @@ from rharness.sim import ARM, VACUUM
 async def workspace(backend: InteractiveBackend):
     """Create one scene, one loopback listener and a separate HTTP producer client."""
     fleet = Fleet(backend)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
-        server = uvicorn.Server(uvicorn.Config(create_app(fleet), log_level="error"))
-        task = asyncio.create_task(server.serve(sockets=[sock]))
-        try:
-            async with asyncio.timeout(30):
-                while not server.started:
-                    if task.done():
-                        await task
-                        raise RuntimeError("Simulator did not start")
-                    await asyncio.sleep(0.02)
-            async with httpx.AsyncClient(base_url=url, trust_env=False) as producer:
-                yield url + "/mcp", producer
-        finally:
-            fleet.begin_shutdown()
-            server.should_exit = True
-            await asyncio.wait_for(task, timeout=10)
+    async with (
+        serve_asgi(
+            create_app(fleet),
+            startup_timeout_s=30,
+            shutdown_timeout_s=10,
+            graceful_shutdown_s=None,
+            on_shutdown=fleet.begin_shutdown,
+        ) as url,
+        httpx.AsyncClient(base_url=url, trust_env=False) as producer,
+    ):
+        yield url + "/mcp", producer
 
 
 def sources() -> SensorStore:

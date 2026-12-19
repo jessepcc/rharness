@@ -42,7 +42,7 @@ async def console(request):
                 while not server.started:
                     assert not task.done(), "server failed to start"
                     await asyncio.sleep(0.02)
-            async with httpx.AsyncClient(base_url=url, trust_env=False) as client:
+            async with httpx.AsyncClient(base_url=url, trust_env=False, timeout=20) as client:
                 yield client, url
         finally:
             server.should_exit = True

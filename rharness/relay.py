@@ -5,19 +5,39 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import asdict
 from secrets import randbelow
+from typing import TYPE_CHECKING
 
-from .contracts import Task
+from pydantic import Field
+
+from .contracts import Contract, Task
 from .delivery import DeliveryGraph
 from .fleet import Run
 from .sim import CAMERA, Simulation
 
+if TYPE_CHECKING:
+    from .fleet import Fleet
+
 INTERRUPTED = "An arm stopped away from park. Shuffle the scene to recover."
+
+
+class TargetInput(Contract):
+    destination: str
+
+
+class PadInput(Contract):
+    station: str
+    blocked: bool
+
+
+class ShuffleInput(Contract):
+    seed: int | None = Field(default=None, ge=0, lt=2**31)
 
 
 class RelayBackend(Simulation):
     name = "relay"
     width, height = 960, 540
     shared_camera = "overview"
+    supports_mcp_control = True
 
     def __init__(self, *, speed: float = 1, seed: int | None = None):
         super().__init__(speed=speed)
@@ -95,6 +115,42 @@ class RelayBackend(Simulation):
                 "run_id": run.id if run else None,
             }
         }
+
+    def mcp_world(self, world: dict, *, control: str) -> dict:
+        if control == "plan":
+            del world["relay"]["route"]
+        return world
+
+    def register_mcp_tools(self, fleet: Fleet, add_tool, *, control: str) -> None:
+        if control == "plan":
+            return
+
+        @add_tool
+        async def deliver_parcel(destination: str) -> dict[str, object]:
+            """Deliver the single parcel to a station ID from get_world_state. Routes use live reach."""
+            fleet.emit("tool", f"deliver_parcel · {destination}")
+            run = await self.deliver(destination)
+            return {"run_id": run.id, "cursor": fleet.cursor, "status": run.status}
+
+    def install_routes(self, app, fleet: Fleet, controls) -> None:
+        @app.post("/api/relay/target")
+        async def target(body: TargetInput):
+            await self.target(body.destination)
+            return self.telemetry()["relay"]
+
+        @app.post("/api/relay/pad")
+        async def pad(body: PadInput):
+            await self.pad(body.station, body.blocked)
+            return self.telemetry()["relay"]
+
+        @app.post("/api/relay/shuffle")
+        async def shuffle(body: ShuffleInput):
+            await self.shuffle(body.seed)
+            return self.telemetry()["relay"]
+
+        @app.post("/api/demo")
+        async def demo():
+            return (await self.deliver()).view()
 
     def _require_idle(self):
         if self._fleet.closing:

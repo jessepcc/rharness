@@ -22,7 +22,7 @@ from .summary import _episodes
 from .wire import serve_policy
 
 
-def _check(args):
+def _check(args: argparse.Namespace) -> Path:
     if args.agent == "agy" and args.effort != "medium":
         raise ValueError("Antigravity selects effort through its model identifier")
     if args.count < 1 or args.seed < 0 or not args.task.isidentifier():
@@ -49,7 +49,7 @@ def _check(args):
     return urdf
 
 
-async def _simulate(args, run_id, port):
+async def _simulate(args: argparse.Namespace, run_id: str, port: int) -> None:
     cmd = [
         "bash",
         "scripts/robodojo.sh",
@@ -109,7 +109,7 @@ async def _simulate(args, run_id, port):
         raise RuntimeError(f"Simulator exited with status {code}. See {log}")
 
 
-async def run(args):
+async def run(args: argparse.Namespace) -> None:
     urdf = _check(args)
     trials = args.out / "driver/trials"
     trials.mkdir(parents=True)
@@ -133,7 +133,9 @@ async def run(args):
     sys.path[:0] = [str(args.dojo), str(args.dojo / "XPolicyLab")]
     try:
         async with serve_policy(session) as url:
-            await _simulate(args, run_id, urlsplit(url).port)
+            port = urlsplit(url).port
+            assert port is not None
+            await _simulate(args, run_id, port)
     finally:
         sys.path[:] = original_path
         await session.reset()
@@ -168,12 +170,14 @@ async def run(args):
     (args.out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
 
 
-async def _main(args):
-    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+async def _main(args: argparse.Namespace) -> None:
+    task = asyncio.current_task()
+    assert task is not None
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
     await run(args)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dojo", type=Path, required=True)
     parser.add_argument(

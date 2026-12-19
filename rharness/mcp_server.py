@@ -6,8 +6,6 @@ from mcp.server.fastmcp import FastMCP, Image
 
 from .contracts import Plan, Task
 from .fleet import Fleet
-from .interactive import InteractiveBackend
-from .relay import RelayBackend
 
 Control = Literal["all", "goal", "plan"]
 
@@ -16,13 +14,12 @@ def create_mcp(fleet: Fleet, *, control: Control = "all") -> FastMCP:
     """Restrict relay dispatch and hide the planner's answer in independent plan mode."""
     if control not in ("all", "goal", "plan"):
         raise ValueError("Unknown MCP control mode")
-    if control != "all" and not isinstance(fleet.backend, RelayBackend):
+    backend = fleet.backend
+    if control != "all" and not getattr(backend, "supports_mcp_control", False):
         raise ValueError("MCP control modes require the parcel relay")
 
-    if isinstance(fleet.backend, InteractiveBackend):
-        from .interaction_api import interaction_mcp
-
-        return interaction_mcp(fleet, fleet.backend)
+    if factory := getattr(backend, "create_mcp", None):
+        return factory(fleet, control=control)
 
     server = FastMCP(
         "rharness",
@@ -31,11 +28,11 @@ def create_mcp(fleet: Fleet, *, control: Control = "all") -> FastMCP:
         instructions="Discover skills before dispatch. Wait for events, then verify results.",
     )
 
+    filter_world = getattr(backend, "mcp_world", None)
+
     def world() -> dict:
         state = fleet.summary()
-        if control == "plan":
-            del state["relay"]["route"]
-        return state
+        return filter_world(state, control=control) if filter_world else state
 
     tools = []
 
@@ -94,15 +91,8 @@ def create_mcp(fleet: Fleet, *, control: Control = "all") -> FastMCP:
         fleet.emit("tool", f"get_snapshot · {robot} / {camera}")
         return Image(data=fleet.snapshot(robot, camera), format="jpeg")
 
-    if isinstance(fleet.backend, RelayBackend) and control != "plan":
-        relay = fleet.backend
-
-        @tool
-        async def deliver_parcel(destination: str) -> dict[str, object]:
-            """Deliver the single parcel to a station ID from get_world_state. Routes use live reach."""
-            fleet.emit("tool", f"deliver_parcel · {destination}")
-            run = await relay.deliver(destination)
-            return {"run_id": run.id, "cursor": fleet.cursor, "status": run.status}
+    if register_tools := getattr(backend, "register_mcp_tools", None):
+        register_tools(fleet, tool, control=control)
 
     fleet.tools = tools
     return server

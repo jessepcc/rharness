@@ -2,10 +2,9 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from heapq import heappop, heappush
 from itertools import permutations
-from math import dist
-
-import networkx as nx
+from math import dist, inf
 
 from .contracts import Manifest, Plan, Task
 
@@ -32,8 +31,9 @@ class DeliveryGraph:
         self, stations: Iterable[Station], manifests: Iterable[Manifest], blocked: set[str]
     ) -> None:
         self.stations = {s.id: s for s in stations}
-        self._graph = nx.DiGraph()
-        self._graph.add_nodes_from(key for key in self.stations if key not in blocked)
+        self._edges: dict[str, dict[str, tuple[float, Transfer]]] = {
+            key: {} for key in self.stations if key not in blocked
+        }
         self.reach = {key: set() for key in self.stations}
         for manifest in manifests:
             if manifest.mode != "autonomous":
@@ -53,23 +53,45 @@ class DeliveryGraph:
                     leg = Transfer(manifest.id, skill.name, source, target)
                     length = dist(self.stations[source].xyz, self.stations[target].xyz)
                     # Break equal-cost ties deterministically, independent of discovery order.
-                    edge = self._graph.get_edge_data(source, target)
-                    if edge is None or (leg.robot, leg.skill) < (
-                        edge["leg"].robot,
-                        edge["leg"].skill,
-                    ):
-                        self._graph.add_edge(source, target, weight=length, leg=leg)
+                    edge = self._edges[source].get(target)
+                    if edge is None or (leg.robot, leg.skill) < (edge[1].robot, edge[1].skill):
+                        self._edges[source][target] = (length, leg)
 
     def route(self, source: str | None, target: str) -> list[Transfer]:
         if source is None:
             raise ValueError("Parcel is not at a verified station")
-        if source not in self._graph or target not in self._graph:
+        if source not in self._edges or target not in self._edges:
             raise ValueError("Unknown or blocked station")
-        try:
-            path = nx.shortest_path(self._graph, source, target, weight="weight")
-        except nx.NetworkXNoPath as exc:
-            raise ValueError("No reachable route. Check the robots and available pads.") from exc
-        return [self._graph[u][v]["leg"] for u, v in nx.utils.pairwise(path)]
+        if source == target:
+            return []
+        distances: dict[str, float] = {source: 0.0}
+        previous: dict[str, tuple[str, Transfer]] = {}
+        queue: list[tuple[float, int, str]] = [(0.0, 0, source)]
+        order = 0
+        while queue:
+            cost, _, node = heappop(queue)
+            if node == target:
+                break
+            if cost > distances.get(node, inf):
+                continue
+            for neighbor in sorted(self._edges[node]):
+                weight, leg = self._edges[node][neighbor]
+                next_cost = cost + weight
+                if next_cost < distances.get(neighbor, inf):
+                    distances[neighbor] = next_cost
+                    previous[neighbor] = (node, leg)
+                    order += 1
+                    heappush(queue, (next_cost, order, neighbor))
+        else:
+            raise ValueError("No reachable route. Check the robots and available pads.")
+        legs: list[Transfer] = []
+        cursor = target
+        while cursor != source:
+            parent, leg = previous[cursor]
+            legs.append(leg)
+            cursor = parent
+        legs.reverse()
+        return legs
 
     def plan(self, parcel: str, source: str | None, target: str) -> Plan:
         tasks = []

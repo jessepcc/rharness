@@ -1,6 +1,7 @@
 """Shared, strict motion schema for both RoboDojo planning modes."""
 
-from typing import Literal
+from collections.abc import Iterable
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -15,8 +16,8 @@ class Step(BaseModel, extra="forbid", strict=True):
     repeat: int = Field(1, ge=1, le=12)
 
 
-def validate(steps: list[Step], holding=()) -> list[dict]:
-    plan = []
+def validate(steps: list[Step], holding: Iterable[str] = ()) -> list[dict[str, Any]]:
+    plan: list[dict[str, Any]] = []
     held = set(holding)
     for step in steps:
         if step.op != "tap" and step.repeat != 1:

@@ -4,8 +4,10 @@ All points name the center of the gripping faces in world meters. This is a
 kinematic compiler. The caller chooses clear waypoints and coordinates the arms.
 """
 
+from collections.abc import Sequence
 from math import atan2, ceil, cos, pi, sin
 from pathlib import Path
+from typing import Any
 from xml.etree import ElementTree
 
 import numpy as np
@@ -20,17 +22,17 @@ _HZ = 25
 JAW_OFFSET = 0.1501
 
 
-def _vector(values, size):
-    a = np.asarray(values, dtype=float)
-    if a.shape != (size,) or not np.isfinite(a).all():
+def _vector(values: Sequence[Any] | np.ndarray, size: int) -> np.ndarray:
+    array = np.asarray(values, dtype=float)
+    if array.shape != (size,) or not np.isfinite(array).all():
         raise ValueError(f"Expected {size} finite coordinates")
-    return a
+    return array
 
 
 class Arm:
     """Load the six revolute joints from RoboDojo Assets/Robots/x5/X5A.urdf."""
 
-    def __init__(self, urdf: Path, side: str):
+    def __init__(self, urdf: Path, side: str) -> None:
         if side not in _BASE_X:
             raise ValueError("Expected left or right")
         self.base = np.array([_BASE_X[side], -0.45, 0.765])
@@ -56,13 +58,13 @@ class Arm:
         if (self.lower >= self.upper).any() or (velocity <= 0).any():
             raise ValueError("Invalid joint limits")
 
-    def _check(self, joints):
+    def _check(self, joints: Sequence[float] | np.ndarray) -> np.ndarray:
         q = _vector(joints, 6)
         if (q < self.lower).any() or (q > self.upper).any():
             raise ValueError("Outside X5 joint limits")
         return q
 
-    def fk(self, joints) -> tuple[np.ndarray, np.ndarray]:
+    def fk(self, joints: Sequence[float] | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Jaw center and rotation matrix, with approach and jaw axes in columns 0 and 1."""
         q = self._check(joints)
         turns = Rotation.from_rotvec(self.axes * q[:, None]).as_matrix()
@@ -72,7 +74,7 @@ class Arm:
             rot = rot @ turn
         return pos + rot[:, 0] * JAW_OFFSET, rot
 
-    def _ik(self, previous, xyz, yaw):
+    def _ik(self, previous: np.ndarray, xyz: np.ndarray, yaw: float) -> np.ndarray:
         # Seed the elbow-up branch. With the tool pointing down, wrist roll
         # cancels base yaw. Reversing the parallel jaws gives the same grasp.
         x, y, _ = xyz - self.base
@@ -83,7 +85,7 @@ class Arm:
         target = np.array([[0, -c, -s], [0, -s, c], [-1, 0, 0]])
         seed = [pan, pi / 2, pi / 2, -pi / 2, 0, roll]
 
-        def error(q):
+        def error(q: np.ndarray) -> np.ndarray:
             point, frame = self.fk(q)
             return np.concatenate((point - xyz, JAW_OFFSET * (frame - target).ravel()))
 
@@ -99,7 +101,7 @@ class Arm:
             raise ValueError("X5 inverse kinematics would change branch")
         return solution.x
 
-    def _time(self, knots, speed):
+    def _time(self, knots: Sequence[np.ndarray] | np.ndarray, speed: float) -> np.ndarray:
         """Resample by simultaneous Cartesian and joint travel time at 25 Hz."""
         if not np.isfinite(speed) or speed < 0.001:
             raise ValueError("Expected speed in m/s, at least 0.001")
@@ -111,12 +113,18 @@ class Arm:
         samples = np.linspace(0, times[-1], count + 1)[1:]
         return np.column_stack([np.interp(samples, times, col) for col in np.array(knots).T])
 
-    def home(self, start, speed: float = 0.4) -> np.ndarray:
+    def home(self, start: Sequence[float] | np.ndarray, speed: float = 0.4) -> np.ndarray:
         """Fold back to the zero-joint reset pose. Invoke from clear space."""
         knots = np.linspace(self._check(start), self._check(np.zeros(6)), 65)
         return self._time(knots, speed)
 
-    def path(self, start, xyz, yaw: float = 0.0, speed: float = 0.4) -> np.ndarray:
+    def path(
+        self,
+        start: Sequence[float] | np.ndarray,
+        xyz: Sequence[float] | np.ndarray,
+        yaw: float = 0.0,
+        speed: float = 0.4,
+    ) -> np.ndarray:
         """Return N by 6 absolute joint positions in radians, excluding the start.
 
         Yaw is in radians from world X toward Y along the jaw closing axis.
@@ -137,8 +145,10 @@ class Arm:
         turn = (yaw - heading + pi / 2) % pi - pi / 2
         count = max(1, ceil(np.linalg.norm(target - point) / 0.015), ceil(abs(turn) / 0.15))
         knots = [q]
-        for f in np.arange(1, count + 1) / count:
-            knots.append(self._ik(knots[-1], point + f * (target - point), heading + f * turn))
+        for fraction in np.arange(1, count + 1) / count:
+            knots.append(
+                self._ik(knots[-1], point + fraction * (target - point), heading + fraction * turn)
+            )
         if np.max(np.abs(np.diff(knots, axis=0))) > 0.5:
             raise ValueError("Discontinuous X5 trajectory")
         return self._time(knots, speed)
