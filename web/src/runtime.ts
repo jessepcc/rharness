@@ -18,6 +18,7 @@ export interface Robot {
   cameras: string[];
   recording: boolean;
   samples: number;
+  occupied_zones?: string[];
 }
 
 export interface Task {
@@ -55,20 +56,12 @@ export interface RelayStation {
   xyz: number[];
 }
 
-export interface RelayLeg {
-  robot: string;
-  skill: string;
-  source: string;
-  target: string;
-}
-
 export interface RelayState {
   seed: number;
   camera: string;
   parcel: { name: string; at: string | null; held_by: string | null; xyz: number[] };
   stations: RelayStation[];
   destination: string;
-  route: RelayLeg[];
   problem: string | null;
   verified: boolean;
   run_id: string | null;
@@ -84,6 +77,7 @@ export interface RuntimeState {
   quarantine: Record<string, string[]>;
   events: RuntimeEvent[];
   relay?: RelayState;
+  entities?: unknown[];
 }
 
 export function useRuntime() {
@@ -208,11 +202,3 @@ export function taskLayers(tasks: Task[]) {
   }
   return layers;
 }
-
-export const demoGoal = 'Tidy the desk and vacuum the floor';
-
-export const demoTasks: Task[] = [
-  { id: 'sort-desk', robot: 'arm_01', skill: 'sort_blocks', depends_on: [], zones: ['desk'], status: 'queued', progress: 0, message: '', image_uri: null },
-  { id: 'vacuum-living-room', robot: 'vacuum_01', skill: 'vacuum_room', depends_on: [], zones: ['living_room'], status: 'queued', progress: 0, message: '', image_uri: null },
-  { id: 'vacuum-desk', robot: 'vacuum_01', skill: 'vacuum_room', depends_on: ['sort-desk', 'vacuum-living-room'], zones: ['desk'], status: 'queued', progress: 0, message: '', image_uri: null },
-];

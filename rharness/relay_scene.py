@@ -107,6 +107,13 @@ class RelayScene:
             skill = Skill(
                 name="carry",
                 effect="relocate",
+                nominal_duration_s=5.0,
+                preconditions=[
+                    "entity_at:parcel:source",
+                    "station_unblocked:source",
+                    "station_unblocked:target",
+                ],
+                postconditions=["entity_at:parcel:target", "robot_parked"],
                 params_schema=schema,
                 zones=["parcel", "workbench"],
                 description="Pick the parcel at a reachable source, carry, release and verify it at a reachable target.",
@@ -129,6 +136,11 @@ class RelayScene:
         return [*arm.base.tolist(), 0.0], dict(
             zip(arm.axes, self.data.qpos[arm.q].tolist(), strict=True)
         )
+
+    def occupied_zones(self, robot: str):
+        arm = self.arms[robot]
+        away = dist(self.data.site(f"{arm.id}_cup").xpos, arm.park) > 0.003
+        return frozenset({"workbench"}) if away else frozenset()
 
     def lid_at(self, station):
         return np.array(self.stations[station].xyz) + [0, 0, 2 * self.size[2]]

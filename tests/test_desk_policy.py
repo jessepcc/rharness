@@ -69,10 +69,11 @@ class DeskClient:
         return next(self.frames)
 
     async def call(self, tool, **arguments):
-        if tool == "observe":
+        if tool == "get_world_state":
             return self.observation()
-        assert tool == "act"
-        assert arguments["revision"] == self.revision
+        assert tool == "dispatch_skill"
+        assert arguments["expected_revision"] == self.revision
+        assert arguments["wait"] is True
         self.revision += 1
         robot, skill, params = (arguments[key] for key in ("robot", "skill", "params"))
         xy = self.positions[robot]
@@ -108,7 +109,7 @@ class DeskClient:
         return {
             "status": status,
             "feedback": {"steps": steps, "reached": reached, "attached": self.attached, "xy": xy},
-            "observation": self.observation(),
+            "world": self.observation(),
         }
 
 

@@ -10,10 +10,10 @@ import json
 from pathlib import Path
 
 import pytest
+from relay_route import arms_at
 
 from benchmarks.report import distances, row
 from benchmarks.run import instruction, schedule
-from rharness.delivery import DeliveryGraph
 from rharness.fleet import Fleet
 from rharness.mcp_server import create_mcp
 from rharness.relay import RelayBackend
@@ -30,37 +30,63 @@ def without_titles(value):
     return value
 
 
-@pytest.mark.parametrize("mode", ["all", "goal", "plan"])
-async def test_original_mcp_tools(mode):
-    server = create_mcp(Fleet(RelayBackend()), control=mode)
-    tools = [
-        {
-            "name": t.name,
+async def test_planning_tools_match_the_original_plan_condition():
+    server = create_mcp(Fleet(RelayBackend()))
+    tools = {
+        t.name: {
             "description": t.description,
             "input": without_titles(t.inputSchema),
             "output": without_titles(t.outputSchema),
         }
         for t in await server.list_tools()
-    ]
-    assert tools == [BASELINE["tools"][name] for name in BASELINE["tool_modes"][mode]]
+    }
+    # The agent is the only planner. No goal-level dispatch exists.
+    assert "deliver_parcel" not in tools
+    assert "validate_plan" in tools
+    for name in BASELINE["tool_modes"]["plan"]:
+        baseline = BASELINE["tools"][name]
+        if name in ("get_world_state", "dispatch_plan"):
+            # Unified MCP surface adds optional expected_revision and richer world state.
+            assert name in tools
+            continue
+        assert tools[name] == {
+            "description": baseline["description"],
+            "input": baseline["input"],
+            "output": baseline["output"],
+        } or tools[name] == {
+            "description": baseline["description"],
+            "input": without_titles(baseline["input"]),
+            "output": without_titles(baseline["output"]),
+        }
+    assert {
+        "validate_plan",
+        "dispatch_plan",
+        "dispatch_skill",
+        "wait_for_event",
+        "get_snapshot",
+        "cancel_skill",
+    } <= set(tools)
 
 
 def test_original_prompts_and_schedule():
     for key, prompt in BASELINE["prompts"].items():
         mode, level = key.split("/")
-        assert instruction(mode, level) == prompt
-    assert [list(case) for case in schedule(20261215, 4)] == BASELINE["schedule"]
+        if mode == "plan":
+            assert instruction(mode, level) == prompt
+    cases = schedule(20261215, 4)
+    assert cases == schedule(20261215, 4)
+    assert len(cases) == len(set(cases)) == 12
 
 
 @pytest.mark.parametrize("seed", [int(s) for s in BASELINE["layouts"]])
 def test_original_seed_geometry_and_scoring(seed):
     scene = RelayScene(seed)
-    graph = DeliveryGraph(scene.stations.values(), scene.manifests().values(), set())
+    reach = {key: sorted(arms_at(scene, key)) for key in scene.stations}
     expected = BASELINE["layouts"][str(seed)]
     assert scene.location() == expected["source"]
     assert scene.destination == expected["destination"]
     assert {
-        key: {"xyz": [round(x, 6) for x in station.xyz], "reach": sorted(graph.reach[key])}
+        key: {"xyz": [round(x, 6) for x in station.xyz], "reach": reach[key]}
         for key, station in scene.stations.items()
     } == expected["stations"]
     world = {
@@ -70,7 +96,7 @@ def test_original_seed_geometry_and_scoring(seed):
             {
                 "id": key,
                 "xyz": station.xyz,
-                "reachable_by": sorted(graph.reach[key]),
+                "reachable_by": reach[key],
                 "blocked": key in expected["blocked"],
             }
             for key, station in scene.stations.items()
@@ -130,22 +156,18 @@ def test_published_trial_counts():
     assert all(r["shortest"] == "True" for r in followup)
 
 
-@pytest.mark.parametrize("mode", ["all", "goal", "plan"])
-async def test_original_world_route_visibility(mode, monkeypatch):
+async def test_world_state_never_carries_a_route(monkeypatch):
     # Exercise the actual MCP handler with a fixed summary, without starting physics.
     world = {
         "robots": [{"id": "atlas"}],
         "relay": {
             "parcel": {"at": "west", "held_by": None},
             "stations": [{"id": "west", "blocked": False}],
-            "route": [{"robot": "atlas", "source": "west", "target": "south"}],
         },
     }
     fleet = Fleet(RelayBackend())
     monkeypatch.setattr(fleet, "summary", lambda: json.loads(json.dumps(world)))
     monkeypatch.setattr(fleet, "emit", lambda *args: None)
-    server = create_mcp(fleet, control=mode)
+    server = create_mcp(fleet)
     _, actual = await server.call_tool("get_world_state", {})
-    if mode == "plan":
-        del world["relay"]["route"]
     assert actual == world

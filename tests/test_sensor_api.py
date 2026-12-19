@@ -81,23 +81,31 @@ async def test_sensor_uploads_and_mcp_reads_share_freshness(interactive_client, 
             await session.initialize()
             tools = await session.list_tools()
             assert {t.name for t in tools.tools} == {
-                "observe",
-                "act",
+                "list_robots",
+                "get_world_state",
+                "validate_plan",
+                "dispatch_plan",
+                "dispatch_skill",
                 "cancel_skill",
+                "wait_for_event",
                 "get_snapshot",
                 "read_sensor",
             }
 
-            initial = (await session.call_tool("observe", {})).structuredContent
+            initial = (await session.call_tool("get_world_state", {})).structuredContent
             assert {source["status"] for source in initial["sensors"]} == {"missing"}
             assert {robot["id"] for robot in initial["robots"]} == {ARM, VACUUM}
             assert set(initial) == {
                 "revision",
+                "cursor",
                 "robots",
+                "entities",
                 "sensors",
                 "desk",
                 "max_steps",
                 "last_run",
+                "locks",
+                "blocked_zones",
                 "quarantine",
             }
             assert "evaluation-only marker" not in str(initial)
@@ -115,7 +123,7 @@ async def test_sensor_uploads_and_mcp_reads_share_freshness(interactive_client, 
             assert wifi.json()["provenance"] == "simulated"
             assert "jpeg" not in phone.json()
 
-            observed = (await session.call_tool("observe", {})).structuredContent
+            observed = (await session.call_tool("get_world_state", {})).structuredContent
             assert observed["revision"] == initial["revision"]
             assert observed["sensors"] == [phone.json(), wifi.json()]
             frame = await session.call_tool("read_sensor", {"source_id": "phone"})
@@ -178,7 +186,7 @@ async def test_ingress_rejects_bad_samples_and_preserves_the_latest(interactive_
     async with streamable_http_client(f"{URL}/mcp", http_client=client) as (reader, writer, _):
         async with ClientSession(reader, writer) as session:
             await session.initialize()
-            observed = (await session.call_tool("observe", {})).structuredContent
+            observed = (await session.call_tool("get_world_state", {})).structuredContent
             assert observed["sensors"][0] == accepted.json()
             assert observed["sensors"][1]["status"] == "missing"
 

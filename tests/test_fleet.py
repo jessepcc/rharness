@@ -1,10 +1,10 @@
 import asyncio
 
 import pytest
+from apartment_plan import DEMO
 from pydantic import ValidationError
 
 from rharness import fleet as scheduler
-from rharness.apartment import DEMO
 from rharness.contracts import Plan, Result, Skill, StopUnconfirmed, Task
 from rharness.fleet import Fleet
 from rharness.sim import ARM, MANIFESTS, VACUUM

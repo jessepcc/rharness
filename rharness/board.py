@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import math
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import monotonic
 
-from .contracts import Manifest
+from .contracts import Entity, Manifest
 
 
 @dataclass
@@ -22,6 +23,7 @@ class Robot:
     frames: dict[str, bytes] = field(default_factory=dict)
     recording: bool = False
     samples: int = 0
+    occupied_zones: frozenset[str] = frozenset()
 
     def view(self) -> dict:
         return {
@@ -31,6 +33,7 @@ class Robot:
             "joints": self.joints,
             "recording": self.recording,
             "samples": self.samples,
+            "occupied_zones": sorted(self.occupied_zones),
         }
 
 
@@ -41,6 +44,7 @@ class Board:
         self.revision = 0
         self.seq = 0
         self.cursor = 0
+        self._entity_groups: dict[str, dict[str, Entity]] = {}
         self._updates = asyncio.Event()
         self._wakes = asyncio.Event()
 
@@ -100,8 +104,23 @@ class Board:
             robot.frames = {k: v for k, v in robot.frames.items() if k in manifest.cameras}
         self.emit("robot", f"{manifest.id} online · {manifest.policy} ({manifest.mode})", wake=True)
 
+    @property
+    def entities(self) -> dict[str, Entity]:
+        return {k: e for group in self._entity_groups.values() for k, e in group.items()}
+
+    def set_entities(self, entities: Iterable[Entity], *, namespace: str = "default") -> None:
+        group = {e.id: e for e in (Entity.model_validate(e.model_dump()) for e in entities)}
+        if self._entity_groups.get(namespace) != group:
+            self._entity_groups[namespace] = group
+            self.changed()
+
     def observe(
-        self, robot: str, *, pose: list[float] | None = None, joints: dict[str, float] | None = None
+        self,
+        robot: str,
+        *,
+        pose: list[float] | None = None,
+        joints: dict[str, float] | None = None,
+        occupied_zones: Iterable[str] | None = None,
     ) -> None:
         r = self.robots.get(robot)
         if not r:
@@ -113,6 +132,13 @@ class Board:
         if joints is not None and joints != r.joints and all(map(math.isfinite, joints.values())):
             r.joints = dict(joints)
             dirty = True
+        if occupied_zones is not None:
+            zones = frozenset(occupied_zones)
+            if not all(z.isidentifier() and z.isascii() for z in zones):
+                return
+            if zones != r.occupied_zones:
+                r.occupied_zones = zones
+                dirty = True
         if dirty:
             self.changed()
 

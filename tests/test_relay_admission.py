@@ -3,6 +3,7 @@
 import asyncio
 
 import pytest
+from relay_route import route
 
 from rharness.contracts import Plan
 from rharness.fleet import Fleet
@@ -19,15 +20,18 @@ async def relay_fleet():
         await fleet.close()
 
 
-def build_plan(world):
+def build_plan(fleet):
+    world = fleet.state()["relay"]
     tasks = []
-    for i, leg in enumerate(world["route"]):
+    for i, leg in enumerate(
+        route(fleet.backend._scene, world["parcel"]["at"], world["destination"])
+    ):
         tasks.append(
             {
                 "id": f"leg_{i}",
-                "robot": leg["robot"],
-                "skill": leg["skill"],
-                "params": {"source": leg["source"], "target": leg["target"]},
+                "robot": leg.robot,
+                "skill": leg.skill,
+                "params": {"source": leg.source, "target": leg.target},
                 "depends_on": [tasks[-1]["id"]] if tasks else [],
             }
         )
@@ -37,7 +41,7 @@ def build_plan(world):
 async def test_invalid_trajectory_is_rejected_before_moving(relay_fleet):
     fleet = relay_fleet
     world = fleet.state()["relay"]
-    plan = build_plan(world)
+    plan = build_plan(fleet)
     first, second = plan["tasks"]
     first_pad = first["params"]["target"]
     other_pad = next(
@@ -66,7 +70,7 @@ async def test_raw_plan_owns_the_parcel_until_arms_finish(relay_fleet, monkeypat
     fleet = relay_fleet
     backend = fleet.backend
     world = fleet.state()["relay"]
-    plan = build_plan(world)
+    plan = build_plan(fleet)
     first, final = plan["tasks"]
     plan["tasks"].reverse()
     observed = asyncio.Event()

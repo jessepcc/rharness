@@ -12,11 +12,12 @@ import httpx
 import pytest
 import uvicorn
 import websockets
+from apartment_plan import DEMO
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from PIL import Image
+from relay_route import plan_for
 
-from rharness.apartment import DEMO
 from rharness.api import create_app
 from rharness.fleet import Fleet
 from rharness.relay import RelayBackend
@@ -47,6 +48,15 @@ async def console(request):
         finally:
             server.should_exit = True
             await asyncio.wait_for(task, timeout=10)
+
+
+async def start_demo(client, **kwargs):
+    return await client.post("/api/plans", json=DEMO.model_dump(mode="json"), **kwargs)
+
+
+async def start_delivery(client):
+    relay = (await client.get("/api/state")).json()["relay"]
+    return await client.post("/api/plans", json=plan_for(relay))
 
 
 async def until_done(client, run_id):
@@ -101,7 +111,7 @@ async def test_cli_shutdown_and_restart_with_live_camera(unused_tcp_port):
 
 async def test_live_dashboard_and_replay(console):
     client, url = console
-    attack = await client.post("/api/demo", headers={"Origin": "https://untrusted.example"})
+    attack = await start_demo(client, headers={"Origin": "https://untrusted.example"})
     assert attack.status_code == 403
     assert (await client.post("/api/robots/arm_01/leader", json={"dx": 0.01})).status_code == 409
     assert (await client.post("/api/robots/arm_01/leader", json={"dx": 1})).status_code == 422
@@ -109,8 +119,7 @@ async def test_live_dashboard_and_replay(console):
         state = json.loads(await ws.recv())
         assert [robot["id"] for robot in state["robots"]] == [ARM, VACUUM]
         assert all(r["joints"] for r in state["robots"])
-        run = (await client.post("/api/demo")).raise_for_status().json()
-        assert (await client.post("/api/demo")).status_code == 409
+        run = (await start_demo(client)).raise_for_status().json()
         async with asyncio.timeout(8):
             while not (update := json.loads(await ws.recv()))["locks"]:
                 pass
@@ -123,7 +132,7 @@ async def test_live_dashboard_and_replay(console):
         for entry in result["tasks"]:
             data = (await client.get(entry["image_uri"])).raise_for_status().content
             assert Image.open(io.BytesIO(data)).size == (512, 320)
-    second = (await client.post("/api/demo")).raise_for_status().json()
+    second = (await start_demo(client)).raise_for_status().json()
     await client.post(f"/api/runs/{second['id']}/cancel")
     assert (await until_done(client, second["id"]))["status"] == "cancelled"
 
@@ -135,7 +144,7 @@ async def test_takeover_record_resume_and_failure(console):
     async def command(route, **args):
         return (await client.post(f"{arm}/{route}", json=args)).raise_for_status().json()
 
-    run = (await client.post("/api/demo")).raise_for_status().json()
+    run = (await start_demo(client)).raise_for_status().json()
     await command("mode", mode="teleop")
     await command("record", enabled=True)
     await command("leader", dx=0.01)
@@ -150,7 +159,7 @@ async def test_takeover_record_resume_and_failure(console):
     verified = await until_done(client, run["id"])
     assert verified["status"] == "succeeded", verified
 
-    run = (await client.post("/api/demo")).raise_for_status().json()
+    run = (await start_demo(client)).raise_for_status().json()
     await command("fault")
     failed = await until_done(client, run["id"])
     assert [job["status"] for job in failed["tasks"]] == ["failed", "succeeded", "blocked"]
@@ -163,7 +172,7 @@ async def test_external_mcp_session(console):
             await session.initialize()
             tools = {tool.name for tool in (await session.list_tools()).tools}
             assert tools == set((await client.get("/api/state")).json()["agent"]["tools"])
-            assert len(tools) == 7
+            assert len(tools) == 8
 
             async def tool(name, **kwargs):
                 value = await session.call_tool(name, kwargs)
@@ -185,7 +194,7 @@ async def test_external_mcp_session(console):
             ).structuredContent
             await tool("cancel_skill", run_id=one["run_id"])
             assert (await until_done(client, one["run_id"]))["status"] == "cancelled"
-            example = await asyncio.to_thread(Path("rharness/assets/apartment_plan.json").read_text)
+            example = await asyncio.to_thread(Path("tests/fixtures/apartment_plan.json").read_text)
             plan = json.loads(example)
             assert type(DEMO).model_validate(plan) == DEMO
             answer = (await tool("dispatch_plan", plan=plan)).structuredContent
@@ -224,20 +233,23 @@ async def test_simulated_policy_swap_and_incomplete_result():
 
 
 @pytest.mark.parametrize("console", ["relay"], indirect=True)
-async def test_relay_round_trip_and_live_mcp_goal(console):
+async def test_relay_round_trip_and_live_mcp_plan(console):
     client, url = console
 
     async def relay():
         return (await client.get("/api/state")).raise_for_status().json()["relay"]
 
     initial = await relay()
+    assert "route" not in initial
     src = initial["parcel"]["at"]
-    pad = initial["route"][0]["target"]
+    first_plan = plan_for(initial)
+    pad = first_plan["tasks"][0]["params"]["target"]
     async with client.stream("GET", initial["camera"]) as stream:
         assert b"Content-Type: image/jpeg" in await anext(stream.aiter_bytes())
+    assert (await client.post("/api/demo")).status_code in (404, 405)
     async with websockets.connect(url.replace("http:", "ws:") + "/ws", max_queue=256) as ws:
         assert json.loads(await ws.recv())["relay"] == initial
-        run = (await client.post("/api/demo")).raise_for_status().json()
+        run = (await start_delivery(client)).raise_for_status().json()
         first, second = run["tasks"]
         assert first["status"] == "running" and second["status"] == "queued"
         assert second["depends_on"] == [first["id"]]
@@ -245,7 +257,7 @@ async def test_relay_round_trip_and_live_mcp_goal(console):
         assert (
             await client.post("/api/relay/target", json={"destination": src})
         ).status_code == 409
-        assert (await client.post("/api/demo")).status_code == 409
+        assert (await start_delivery(client)).status_code == 409
         async with asyncio.timeout(15):
             while True:
                 state = json.loads(await ws.recv())
@@ -262,16 +274,21 @@ async def test_relay_round_trip_and_live_mcp_goal(console):
         assert Image.open(io.BytesIO(images[0])).size == (960, 540) and images[0] != images[1]
     end = await relay()
     assert end["verified"] and end["parcel"]["at"] == initial["destination"]
-    assert (await client.post("/api/demo")).status_code == 409
+    assert (await start_delivery(client)).status_code == 409
     assert (await client.post("/api/relay/pad", json={"station": pad, "blocked": True})).is_success
+    # The agent chooses the return trip itself and the harness only validates it.
+    await client.post("/api/relay/target", json={"destination": src})
+    back = plan_for(await relay())
+    assert back["tasks"][0]["robot"] == first_plan["tasks"][-1]["robot"]
+    assert back["tasks"][0]["params"]["target"] != pad
     async with streamable_http_client(url + "/mcp", http_client=client) as (reader, writer, _):
         async with ClientSession(reader, writer) as session:
             await session.initialize()
+            names = {tool.name for tool in (await session.list_tools()).tools}
+            assert "deliver_parcel" not in names and "dispatch_plan" in names
             world = (await session.call_tool("get_world_state", {})).structuredContent
-            assert world["relay"]["parcel"] == end["parcel"]
-            goal = await session.call_tool("deliver_parcel", {"destination": src})
-            assert not goal.isError, goal.content
-            answer = goal.structuredContent
+            assert world["relay"]["parcel"] == end["parcel"] and "route" not in world["relay"]
+            answer = (await session.call_tool("dispatch_plan", {"plan": back})).structuredContent
             cursor = answer["cursor"]
             async with asyncio.timeout(30):
                 while True:
@@ -288,8 +305,6 @@ async def test_relay_round_trip_and_live_mcp_goal(console):
                         break
             assert update["world"]["relay"]["verified"]
             assert returned["status"] == "succeeded", returned
-            assert [t["robot"] for t in returned["tasks"]] == [second["robot"], first["robot"]]
-            assert returned["tasks"][0]["params"]["target"] != pad
             assert (await relay())["parcel"]["at"] == src
 
 
@@ -301,8 +316,6 @@ async def test_relay_configuration_and_cancellation(console):
     for station in pads:
         response = await client.post("/api/relay/pad", json={"station": station, "blocked": True})
         assert response.is_success
-    assert response.json()["problem"] and not response.json()["route"]
-    assert (await client.post("/api/demo")).status_code == 409
     assert (
         await client.post("/api/relay/target", json={"destination": pads[0]})
     ).status_code == 409
@@ -310,14 +323,14 @@ async def test_relay_configuration_and_cancellation(console):
         await client.post("/api/relay/pad", json={"station": "unknown", "blocked": False})
     ).status_code == 409
     fresh = (await client.post("/api/relay/shuffle", json={"seed": 19})).raise_for_status().json()
-    assert fresh["seed"] == 19 and fresh["stations"] != original["stations"] and fresh["route"]
+    assert fresh["seed"] == 19 and fresh["stations"] != original["stations"]
     restored = (
         (await client.post("/api/relay/shuffle", json={"seed": original["seed"]}))
         .raise_for_status()
         .json()
     )
     assert restored == original
-    run = (await client.post("/api/demo")).raise_for_status().json()
+    run = (await start_delivery(client)).raise_for_status().json()
     first, second = run["tasks"]
     await client.post(f"/api/runs/{run['id']}/tasks/{first['id']}/cancel")
     done = await until_done(client, run["id"])
@@ -329,7 +342,51 @@ async def test_relay_configuration_and_cancellation(console):
         .raise_for_status()
         .json()
     )
-    assert len(short["route"]) == 1 and short["run_id"] is None
+    assert short["run_id"] is None and plan_for(short)["tasks"][0]["params"]["target"] == pads[0]
     assert (
         await client.post("/api/relay/pad", json={"station": pads[0], "blocked": True})
     ).status_code == 409
+
+
+async def test_sim_reset_quarantine_clear_and_dispatch_skill_wait(console):
+    client, url = console
+    assert (await client.post("/api/sim/reset")).json() == {"status": "reset"}
+    assert (await client.post(f"/api/robots/{ARM}/quarantine/clear")).status_code == 409
+
+    # Reject reset while a mission is active; cancelling mid-sort leaves arm occupying desk.
+    run = (await start_demo(client)).raise_for_status().json()
+    assert (await client.post("/api/sim/reset")).status_code == 409
+    await client.post(f"/api/runs/{run['id']}/cancel")
+    await until_done(client, run["id"])
+    assert (await client.post("/api/sim/reset")).json() == {"status": "reset"}
+
+    async with streamable_http_client(url + "/mcp", http_client=client) as (reader, writer, _):
+        async with ClientSession(reader, writer) as session:
+            await session.initialize()
+            names = {tool.name for tool in (await session.list_tools()).tools}
+            assert "clear_quarantine" not in names
+            result = await session.call_tool(
+                "dispatch_skill",
+                {
+                    "robot": VACUUM,
+                    "skill": "vacuum_room",
+                    "params": {"room": "living_room"},
+                    "wait": True,
+                },
+            )
+            assert not result.isError, result.content
+            body = result.structuredContent
+            assert body["status"] == "succeeded"
+            assert body["world"]["locks"] == {}
+
+    # Operator clears an idle quarantine over HTTP (200).
+    fleet = Fleet(SimBackend(speed=10))
+    app = create_app(fleet)
+    async with app.router.lifespan_context(app):
+        fleet.quarantine[ARM] = ("desk",)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
+        ) as local:
+            cleared = await local.post(f"/api/robots/{ARM}/quarantine/clear")
+            assert cleared.status_code == 200
+            assert cleared.json()["quarantine"] == {}

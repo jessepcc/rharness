@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rharness"
 version = "0.1.0"
-description = "Event-driven fleet coordination for simulated robots and ROS 2 skills"
+description = "Harness for AI agents to use robots in fleet coordination"
 requires-python = ">=3.12"
 readme = "README.md"
 license = "Apache-2.0"

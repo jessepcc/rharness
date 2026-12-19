@@ -4,20 +4,12 @@ import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, Camera, Check, ChevronDown, Circle,
   CircleAlert, Download, GitBranch, Hand, Layers3, Maximize, Play, Radar, Square, VideoOff, X,
 } from 'lucide-react';
-import {
-  demoGoal, demoTasks, displayName, robotName, taskLayers, taskName,
-} from './runtime';
+import { displayName, robotName, taskLayers, taskName } from './runtime';
 import type { Robot, Run, RuntimeState, Task } from './runtime';
-import { Badge, CameraImage, Dot, ExpandedFeed, PanelTitle, ProgressBar } from './ui';
+import { Badge, CameraImage, Dot, PanelTitle, ProgressBar, ExpandedFeed } from './ui';
 
 export type Action = (path: string, body?: object) => void;
 type ControlProps = { perform: Action; disabled: boolean };
-
-export function isApartmentDemoReady(state?: RuntimeState): boolean {
-  return state?.backend !== 'relay' && ['arm_01', 'vacuum_01'].every((id) =>
-    Boolean(state?.robots.some((robot) => robot.id === id && robot.online && robot.hardware === 'MuJoCo' && !state.quarantine?.[id])),
-  );
-}
 
 export function RobotIcon({ id, size = 16 }: { id: string; size?: number }) {
   return id === 'vacuum_01' ? <Radar size={size} /> : <Box size={size} />;
@@ -137,12 +129,11 @@ type MissionProps = ControlProps & {
   run?: Run;
   selected: string;
   chooseRun: (id: string) => void;
-  showDemo: boolean;
 };
 
-function Mission({ state, run, selected, chooseRun, showDemo, perform, disabled }: MissionProps) {
+function Mission({ state, run, selected, chooseRun, perform, disabled }: MissionProps) {
   const runs = state?.runs ?? [];
-  const tasks = run?.tasks ?? (showDemo ? demoTasks : []);
+  const tasks = run?.tasks ?? [];
   const layers = taskLayers(tasks);
   const joined = layers.length === 2 && layers[0].length === 2 && layers[1].length === 1 && layers[1][0].depends_on.length === 2 && layers[1][0].depends_on.every((id) => layers[0].some((task) => task.id === id));
   const progress = run && tasks.length ? tasks.reduce((sum, task) => sum + task.progress, 0) / tasks.length : 0;
@@ -169,8 +160,8 @@ function Mission({ state, run, selected, chooseRun, showDemo, perform, disabled 
         {tasks.length > 0 ? (
           <>
             <div className="mission-intro">
-              <p className="small-label">{run ? 'Mission goal' : 'Demo goal'}</p>
-              <h3>{run?.goal ?? demoGoal}</h3>
+              <p className="small-label">Mission goal</p>
+              <h3>{run?.goal}</h3>
               {run && (
                 <div className="mission-progress">
                   <div><span>{tasks.filter((task) => task.status === 'succeeded').length} of {tasks.length} tasks completed</span><span>{Math.round(progress * 100)}%</span></div>
@@ -190,7 +181,7 @@ function Mission({ state, run, selected, chooseRun, showDemo, perform, disabled 
             </div>
           </>
         ) : (
-          <div className="empty"><GitBranch size={22} />{state ? 'No mission submitted' : 'Waiting for mission state…'}</div>
+          <div className="empty"><GitBranch size={22} />{state ? 'Waiting for an MCP agent to submit a plan' : 'Waiting for mission state…'}</div>
         )}
       </div>
     </section>
@@ -274,15 +265,14 @@ type ApartmentProps = ControlProps & {
   run?: Run;
   selectedRun: string;
   chooseRun: (id: string) => void;
-  showDemo: boolean;
 };
 
-export default function ApartmentDashboard({ state, run, selectedRun, chooseRun, showDemo, disabled, perform }: ApartmentProps) {
+export default function ApartmentDashboard({ state, run, selectedRun, chooseRun, disabled, perform }: ApartmentProps) {
   return (
     <>
       <Cameras state={state} />
       <div className="mission-stack">
-        <Mission state={state} run={run} selected={selectedRun} chooseRun={chooseRun} showDemo={showDemo} disabled={disabled} perform={perform} />
+        <Mission state={state} run={run} selected={selectedRun} chooseRun={chooseRun} disabled={disabled} perform={perform} />
         <Zones state={state} />
       </div>
     </>

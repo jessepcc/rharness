@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 from PIL import Image
 from pydantic import Field
 
-from .contracts import Contract, Feedback, Manifest, Mode, Result, Skill
+from .contracts import Contract, Feedback, Manifest, Mode, Result, Skill, Task
 
 if TYPE_CHECKING:
     from .scene import Scene
@@ -57,6 +57,10 @@ MANIFESTS = {
                 description="Sort the three blocks onto color-matched pads and verify placement.",
                 params_schema={"type": "object", "additionalProperties": False},
                 zones=["desk"],
+                effect="sort",
+                nominal_duration_s=13.0,
+                preconditions=["zone_clear:desk"],
+                postconditions=["blocks_sorted:desk", "robot_parked"],
             )
         ],
     ),
@@ -77,6 +81,10 @@ MANIFESTS = {
                 },
                 zones=[],
                 zone_param="room",
+                effect="clean",
+                nominal_duration_s=10.0,
+                preconditions=["zone_clear:room"],
+                postconditions=["debris_cleared:room"],
             )
         ],
     ),
@@ -141,9 +149,23 @@ class Simulation:
                 self._last_render[key] = monotonic()
                 self._fleet.frame(key, CAMERA, jpeg)
 
+    def _read(self, robot: str):
+        """Run on the scene thread. Scenes may also report occupancy and world objects."""
+        pose, joints = self._scene.observe(robot)
+        occupancy = getattr(self._scene, "occupied_zones", None)
+        objects = getattr(self._scene, "entities", None)
+        return (
+            pose,
+            joints,
+            occupancy(robot) if occupancy else None,
+            objects() if objects else None,
+        )
+
     async def _observe(self, robot: str) -> dict:
-        pose, joints = await self._call(self._scene.observe, robot)
-        self._fleet.observe(robot, pose=pose, joints=joints)
+        pose, joints, zones, entities = await self._call(self._read, robot)
+        self._fleet.observe(robot, pose=pose, joints=joints, occupied_zones=zones)
+        if entities is not None:
+            self._fleet.set_entities(entities, namespace=getattr(self, "name", "sim"))
         return {"pose": pose, "joints": joints}
 
     async def _discover(self) -> None:
@@ -326,6 +348,12 @@ class SimBackend(Simulation):
             await self._capture(robot)
         self._fleet.change("Leader input applied")
 
+    def validate_plan(self, tasks: list[Task]) -> None:
+        for task in tasks:
+            manifest = self._manifest.get(task.robot)
+            if manifest is None or manifest.mode != "autonomous":
+                raise ValueError(f"{task.robot} unavailable for autonomous execution")
+
     def fault(self, robot: str) -> None:
         if robot not in self._active:
             raise ValueError("a running simulated action is required")
@@ -334,8 +362,6 @@ class SimBackend(Simulation):
     def install_routes(self, app, fleet, controls) -> None:
         from fastapi import HTTPException
         from fastapi.responses import JSONResponse
-
-        from .apartment import DEMO
 
         def simulation(robot: str) -> SimBackend:
             if robot != ARM:
@@ -349,8 +375,8 @@ class SimBackend(Simulation):
             r.recording, r.samples = self.recording, len(self.samples)
             fleet.changed()
 
-        @app.post("/api/demo")
-        async def demo():
+        @app.post("/api/sim/reset")
+        async def reset_scene():
             if controls.locked() or any(r.status == "running" for r in fleet.runs.values()):
                 raise ValueError("Finish the current mission first")
             async with controls:
@@ -361,7 +387,7 @@ class SimBackend(Simulation):
                     await self.reset()
                 finally:
                     fleet.resetting = False
-                return fleet.dispatch(DEMO).view()
+            return {"status": "reset"}
 
         @app.post("/api/robots/{robot}/mode")
         async def mode(robot: str, body: ModeInput):

@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
-import { demoGoal, demoTasks, post, useRuntime } from '../src/runtime';
-import type { Robot, RuntimeState } from '../src/runtime';
+import { post, useRuntime } from '../src/runtime';
+import type { Robot, RuntimeState, Task } from '../src/runtime';
 
 vi.mock('../src/runtime', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/runtime')>(),
@@ -24,6 +24,13 @@ const vacuum: Robot = {
   }],
 };
 
+const demoGoal = 'Tidy the desk and vacuum the floor';
+const demoTasks: Task[] = [
+  { id: 'sort-desk', robot: 'arm_01', skill: 'sort_blocks', depends_on: [], zones: ['desk'], status: 'queued', progress: 0, message: '', image_uri: null },
+  { id: 'vacuum-living-room', robot: 'vacuum_01', skill: 'vacuum_room', depends_on: [], zones: ['living_room'], status: 'queued', progress: 0, message: '', image_uri: null },
+  { id: 'vacuum-desk', robot: 'vacuum_01', skill: 'vacuum_room', depends_on: ['sort-desk', 'vacuum-living-room'], zones: ['desk'], status: 'queued', progress: 0, message: '', image_uri: null },
+];
+
 const sim: RuntimeState = {
   backend: 'sim', revision: 1, robots: [arm, vacuum], runs: [], locks: {}, quarantine: {}, events: [],
   agent: { name: 'Test planner', tools: ['dispatch_plan'], namespaces: ['/arm_01', '/vacuum_01'] },
@@ -41,18 +48,25 @@ beforeEach(() => { vi.mocked(post).mockReset().mockResolvedValue(undefined); });
 afterEach(cleanup);
 
 describe('operations console', () => {
-  it('shows both cameras and the demo dependencies and can start the mission', async () => {
+  it('shows both cameras, waits for an agent plan and offers only an operator reset', async () => {
     provide(sim);
     render(<App />);
 
     expect(screen.getAllByRole('img', { name: /third-person camera/i }).map((image) => image.getAttribute('src'))).toEqual([
       '/api/cameras/arm_01/camera_3p/stream', '/api/cameras/vacuum_01/camera_3p/stream',
     ]);
+    expect(screen.getByText('Waiting for an MCP agent to submit a plan')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Start demo' })).toBeNull();
+    expect(screen.getByText('Living room')).toBeTruthy();
+    await clickButton('Reset scene');
+    expect(post).toHaveBeenCalledWith('/api/sim/reset', undefined);
+  });
+
+  it('shows an agent-submitted mission with its dependencies', () => {
+    provide({ ...sim, runs: [{ id: 'agent', goal: demoGoal, status: 'running', tasks: demoTasks.map((task) => ({ ...task, status: 'queued' as const })) }] });
+    render(<App />);
     expect(screen.getByRole('heading', { name: demoGoal })).toBeTruthy();
     expect(screen.getByText('After Sort blocks + Vacuum living room')).toBeTruthy();
-    expect(screen.getByText('Living room')).toBeTruthy();
-    await clickButton('Start demo');
-    expect(post).toHaveBeenCalledWith('/api/demo', undefined);
   });
 
   it('disables command controls when the runtime disconnects', async () => {
@@ -60,9 +74,9 @@ describe('operations console', () => {
     render(<App />);
 
     expect(screen.getByText('Runtime disconnected. Retrying connection…')).toBeTruthy();
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start demo' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Reset scene' }).disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Take over' }).disabled).toBe(true);
-    await clickButton('Start demo');
+    await clickButton('Reset scene');
     expect(post).not.toHaveBeenCalled();
   });
 
@@ -84,6 +98,8 @@ describe('operations console', () => {
     expect(mission.getByText('Stop unconfirmed')).toBeTruthy();
     expect(screen.getByText('Robot quarantine active')).toBeTruthy();
     expect(screen.getByRole('cell', { name: 'arm_01 quarantined' })).toBeTruthy();
+    await clickButton('Clear quarantine (arm_01)');
+    expect(post).toHaveBeenCalledWith('/api/robots/arm_01/quarantine/clear', undefined);
     fireEvent.change(mission.getByRole('combobox', { name: 'Select a mission run' }), { target: { value: 'older' } });
     expect(mission.getByRole('heading', { name: 'Previous mission' })).toBeTruthy();
     await clickButton('Cancel mission');
@@ -94,7 +110,7 @@ describe('operations console', () => {
     provide({ ...sim, robots: [{ ...arm, mode: 'teleop', recording: true, samples: 2 }, vacuum] });
     render(<App />);
 
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start demo' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Reset scene' }).disabled).toBe(true);
     expect(screen.getByRole('link', { name: 'Download recording' }).getAttribute('href')).toBe('/api/robots/arm_01/recording');
     await clickButton('Move leader right');
     expect(post).toHaveBeenLastCalledWith('/api/robots/arm_01/leader', { dx: 0.05, dy: 0 });
@@ -104,15 +120,11 @@ describe('operations console', () => {
     expect(post).toHaveBeenLastCalledWith('/api/robots/arm_01/mode', { mode: 'autonomous' });
   });
 
-  it('offers the ROS demo only when both required robots use MuJoCo and are online', () => {
+  it('offers no scene reset for ROS robots', () => {
     provide({ ...sim, backend: 'ros' });
-    const { rerender } = render(<App />);
-
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start demo' }).disabled).toBe(false);
+    render(<App />);
+    expect(screen.queryByRole('button', { name: 'Reset scene' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Take over' })).toBeNull();
-    provide({ ...sim, backend: 'ros', robots: [arm, { ...vacuum, online: false }] });
-    rerender(<App />);
-    expect(screen.queryByRole('button', { name: 'Start demo' })).toBeNull();
   });
 });
 

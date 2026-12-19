@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  Activity, Box, ChevronDown, CircleAlert, Command, Cpu, Play, Plug, Radio, Shuffle, Square,
+  Activity, Box, ChevronDown, CircleAlert, Command, Cpu, Plug, Radio, RotateCcw, Shuffle, Square,
   Terminal, X,
 } from 'lucide-react';
 import { displayName, post, robotName, useRuntime } from './runtime';
 import type { Robot, RuntimeEvent, RuntimeState } from './runtime';
 import { Badge, CameraSession, Dot, PanelTitle } from './ui';
-import ApartmentDashboard, { ArmControls, RobotIcon, isApartmentDemoReady } from './ApartmentDashboard';
+import ApartmentDashboard, { ArmControls, RobotIcon } from './ApartmentDashboard';
 import type { Action } from './ApartmentDashboard';
 import RelayDashboard from './RelayDashboard';
 
@@ -153,8 +153,7 @@ export default function App() {
   const manual = state?.robots.some((robot) => robot.mode === 'teleop');
   const quarantine = Object.entries(state?.quarantine ?? {});
   const isRelay = state?.backend === 'relay';
-  const demoReady = isApartmentDemoReady(state);
-  const showDemo = state?.backend === 'sim' || (state?.backend === 'ros' && demoReady);
+  const canReset = state?.backend === 'sim';
   const disabled = pending || connection === 'offline' || connection === 'connecting';
   const connectionLabel = { connecting: 'Connecting', live: 'Connected', polling: 'Polling', offline: 'Disconnected' }[connection];
 
@@ -208,9 +207,9 @@ export default function App() {
               </button>
             )}
             {!isRelay && run?.status === 'running' && <button className="button danger" type="button" disabled={disabled} onClick={() => perform(`/api/runs/${encodeURIComponent(run.id)}/cancel`)}><Square size={14} /> Cancel mission</button>}
-            {showDemo && (
-              <button className="button primary" type="button" disabled={disabled || active || manual || !demoReady} title={manual ? 'Resume autonomy before starting the demo' : undefined} onClick={() => { setSelectedRun(''); perform('/api/demo'); }}>
-                <Play size={15} /> Start demo
+            {canReset && (
+              <button className="button secondary" type="button" disabled={disabled || active || manual || quarantine.length > 0} title={manual ? 'Resume autonomy before resetting' : undefined} onClick={() => { setSelectedRun(''); perform('/api/sim/reset'); }}>
+                <RotateCcw size={15} /> Reset scene
               </button>
             )}
           </div>
@@ -220,12 +219,19 @@ export default function App() {
           <div className="quarantine-notice" role="status">
             <CircleAlert size={18} />
             <div><strong>Robot quarantine active</strong><span>{quarantine.map(([robot, zones]) => zones.length ? `${robot} · ${zones.map(displayName).join(', ')}` : robot).join(' / ')}</span></div>
+            <div className="quarantine-actions">
+              {quarantine.map(([robot]) => (
+                <button key={robot} className="button secondary" type="button" disabled={disabled} onClick={() => perform(`/api/robots/${encodeURIComponent(robot)}/quarantine/clear`)}>
+                  Clear quarantine ({robot})
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {isRelay && state?.relay && <RelayDashboard state={state} relay={state.relay} disabled={disabled} perform={perform} />}
         <div className={`dashboard-grid${isRelay ? ' relay-details' : ''}`}>
           {!isRelay && (
-            <ApartmentDashboard state={state} run={run} selectedRun={selectedRun} chooseRun={setSelectedRun} showDemo={showDemo} disabled={disabled} perform={perform} />
+            <ApartmentDashboard state={state} run={run} selectedRun={selectedRun} chooseRun={setSelectedRun} disabled={disabled} perform={perform} />
           )}
           <Fleet
             state={state}

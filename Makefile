@@ -1,11 +1,10 @@
 PYTHON ?= python3
 PY := .venv/bin/python
 SPEED ?= 1
-MCP_CONTROL ?= all
 
 .PHONY: demo apartment setup web wheel packaging-check test check ros
 demo: setup web
-	$(PY) -m rharness --backend relay --mcp-control $(MCP_CONTROL) --speed $(SPEED) $(if $(SEED),--seed $(SEED))
+	$(PY) -m rharness --backend relay --speed $(SPEED) $(if $(SEED),--seed $(SEED))
 
 apartment: setup web
 	$(PY) -m rharness --backend sim --speed $(SPEED)

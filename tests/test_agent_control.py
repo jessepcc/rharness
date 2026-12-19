@@ -9,6 +9,7 @@ import httpx
 import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from relay_route import plan_for
 
 from benchmarks.clients import command, response
 from benchmarks.report import distances, row
@@ -18,18 +19,20 @@ from rharness.relay import RelayBackend
 
 
 @pytest.mark.parametrize("mode", MODES)
-async def test_agent_sees_only_the_selected_interface(mode):
+async def test_agent_plans_and_harness_validates(mode):
     backend = RelayBackend(seed=7, speed=10)
     fleet = TrialFleet(backend)
     await fleet.start()
     try:
         initial = backend.telemetry()["relay"]
-        first, second = initial["route"]
+        assert "route" not in initial
+        best = plan_for(initial)["tasks"]
+        first, second = best
         # Select a feasible alternative independently of the shortest route.
         pad = next(
             s["id"]
             for s in initial["stations"]
-            if len(s["reachable_by"]) == 2 and s["id"] != first["target"]
+            if len(s["reachable_by"]) == 2 and s["id"] != first["params"]["target"]
         )
         plan = {
             "goal": "Delivery",
@@ -38,7 +41,7 @@ async def test_agent_sees_only_the_selected_interface(mode):
                     "id": "pickup",
                     "robot": first["robot"],
                     "skill": first["skill"],
-                    "params": {"source": first["source"], "target": pad},
+                    "params": {"source": first["params"]["source"], "target": pad},
                 },
                 {
                     "id": "finish",
@@ -49,6 +52,7 @@ async def test_agent_sees_only_the_selected_interface(mode):
                 },
             ],
         }
+        best_pad = first["params"]["target"]
         async with endpoint(fleet, mode) as url:
             started = datetime.now(UTC)
             async with httpx.AsyncClient(trust_env=False) as client:
@@ -65,19 +69,19 @@ async def test_agent_sees_only_the_selected_interface(mode):
                     == {
                         "list_robots",
                         "get_world_state",
+                        "validate_plan",
                         "get_snapshot",
                         "wait_for_event",
                         "cancel_skill",
+                        "dispatch_skill",
                         MODES[mode],
                     }
                 )
-                forbidden = "deliver_parcel" if mode == "plan" else "dispatch_plan"
-                assert (await session.call_tool(forbidden, {})).isError
+                assert (await session.call_tool("deliver_parcel", {})).isError
                 assert not fleet.runs
                 world = (await session.call_tool("get_world_state", {})).structuredContent
-                assert ("route" in world["relay"]) == (mode == "goal")
-                args = {"destination": initial["destination"]} if mode == "goal" else {"plan": plan}
-                reply = (await session.call_tool(MODES[mode], args)).structuredContent
+                assert "route" not in world["relay"]
+                reply = (await session.call_tool(MODES[mode], {"plan": plan})).structuredContent
                 assert not score(fleet, initial, {"answer": "done"}, started)["delivered"]
                 cursor = reply["cursor"]
                 async with asyncio.timeout(20):
@@ -88,7 +92,7 @@ async def test_agent_sees_only_the_selected_interface(mode):
                             )
                         ).structuredContent
                         world = event["world"]
-                        assert ("route" in world["relay"]) == (mode == "goal")
+                        assert "route" not in world["relay"]
                         cursor = event["cursor"]
                         if world["runs"][0]["status"] != "running":
                             break
@@ -96,7 +100,7 @@ async def test_agent_sees_only_the_selected_interface(mode):
                 assert scored["delivered"] and scored["observed"] and scored["reported_id"]
                 assert scored["dispatch_s"] > 0 and scored["motion_s"] > 0
                 assert scored["calls"].count(MODES[mode]) == 1
-                transfer = pad if mode == "plan" else first["target"]
+                transfer = pad
                 assert [transfer, None] in scored["positions"]
                 assert backend.telemetry()["relay"]["verified"]
                 values = row(
@@ -113,7 +117,7 @@ async def test_agent_sees_only_the_selected_interface(mode):
                         "elapsed_s": 1,
                     }
                 )
-                assert values["shortest"] is (mode == "goal")
+                assert values["shortest"] is (pad == best_pad)
                 assert values["handoff"] == transfer
                 assert values["path_m"] == round(distances(initial)[transfer], 6)
                 assert values["run_id"] == reply["run_id"]
@@ -126,7 +130,7 @@ def test_cases_are_matched_and_prompts_do_not_contain_a_solution():
     assert cases == schedule(20261215, 4)
     pairs = {(seed, block) for seed, block, _, _ in cases}
     assert len(pairs) == 4 and sum(block for _, block in pairs) == 2
-    assert len(cases) == len(set(cases)) == 24
+    assert len(cases) == len(set(cases)) == 12
     for mode, tool in MODES.items():
         levels = [instruction(mode, level) for level in ("brief", "guided", "detailed")]
         assert len(levels[0]) < len(levels[1]) < len(levels[2])
@@ -191,7 +195,10 @@ def test_reject_unsupported_effort(tmp_path):
 @pytest.mark.parametrize(
     "flags",
     [
-        ["--mcp-control", "plan", "--backend", "sim"],
+        ["--mcp-control", "plan"],
+        ["--backend", "sim", "--backend", "sim"],
+        ["--backend", "interactive", "--backend", "ros"],
+        ["--backend", "sim", "--seed", "7"],
         ["--seed", "-1"],
         ["--seed", str(2**31)],
         ["--speed", "nan"],

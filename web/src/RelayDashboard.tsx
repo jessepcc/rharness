@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import {
   ArrowDown, ArrowRight, Camera, Check, ChevronDown, CircleAlert, Flag, Handshake, Lock, Maximize,
-  Package, Play, Radio, Route, Square, Terminal, Unlock, VideoOff,
+  Package, Radio, Route, Square, Terminal, Unlock, VideoOff,
 } from 'lucide-react';
 import { displayName } from './runtime';
-import type { RelayLeg, RelayState, Run, RuntimeState, Task } from './runtime';
+import type { RelayState, Run, RuntimeState, Task } from './runtime';
 import { Badge, CameraImage, ExpandedFeed, PanelTitle, ProgressBar } from './ui';
 
 type RelayProps = {
@@ -14,14 +14,14 @@ type RelayProps = {
   disabled: boolean;
 };
 
-type RouteLeg = RelayLeg & { task?: Task };
+type RouteLeg = { robot: string; skill: string; source: string; target: string; task?: Task };
 
 function stationLabel(relay: RelayState, id: string) {
   return relay.stations.find((station) => station.id === id)?.label ?? displayName(id);
 }
 
-function currentLegs(relay: RelayState, run?: Run): RouteLeg[] {
-  if (!run) return relay.route;
+function currentLegs(run?: Run): RouteLeg[] {
+  if (!run) return [];
   return run.tasks.flatMap((task) => {
     const { source, target } = task.params ?? {};
     if (typeof source !== 'string' || typeof target !== 'string') return [];
@@ -81,8 +81,8 @@ function DeliveryRoute({ relay, legs, run }: { relay: RelayState; legs: RouteLeg
   return (
     <div className="relay-route">
       <div className="relay-route-heading">
-        <h3><Route size={16} />{run?.status === 'succeeded' ? 'Completed route' : run?.status === 'running' ? 'Delivery route' : 'Planned route'}</h3>
-        <span>{run ? `${completed} of ${legs.length} legs complete` : `${legs.length} ${legs.length === 1 ? 'leg' : 'legs'}`}</span>
+        <h3><Route size={16} />{run?.status === 'succeeded' && relay.verified ? 'Completed route' : 'Agent route'}</h3>
+        <span>{`${completed} of ${legs.length} legs complete`}</span>
       </div>
       {run && <ProgressBar progress={progress} label="Delivery progress" />}
       <ol className="relay-legs" aria-label="Route legs">
@@ -136,12 +136,11 @@ function Delivery({ relay, run, disabled, editingDisabled, perform }: {
   perform: RelayProps['perform'];
 }) {
   const running = run?.status === 'running';
-  const displayedRun = running || (run?.status === 'succeeded' && relay.verified) ? run : undefined;
-  const legs = currentLegs(relay, displayedRun);
+  const legs = currentLegs(run);
   const destination = relay.stations.find((station) => station.id === relay.destination);
-  const problem = !running && !relay.verified && (relay.problem || (!legs.length && 'No route to the selected destination.'));
+  const problem = !running && !relay.verified && relay.problem;
   const failedTask = run?.status === 'failed' && run.tasks.find((task) => task.status === 'failed' || task.status === 'timed_out');
-  const status = running ? 'Delivering' : relay.verified ? 'At destination' : problem ? 'No route' : run?.status === 'failed' ? 'Failed' : run?.status === 'cancelled' ? 'Cancelled' : 'Ready';
+  const status = running ? 'Delivering' : relay.verified ? 'At destination' : problem ? 'Blocked' : run?.status === 'failed' ? 'Failed' : run?.status === 'cancelled' ? 'Cancelled' : 'Waiting for agent';
   const tone = running || relay.verified ? 'positive' : problem ? 'warning' : run?.status === 'failed' ? 'negative' : 'neutral';
 
   return (
@@ -164,14 +163,12 @@ function Delivery({ relay, run, disabled, editingDisabled, perform }: {
             <Square size={14} /> Cancel delivery
           </button>
         ) : (
-          <button className="button primary relay-dispatch" type="button" disabled={editingDisabled || !destination || Boolean(problem) || relay.verified || !legs.length} onClick={() => perform('/api/demo')}>
-            <Play size={15} /> {run?.status === 'failed' ? 'Retry delivery' : 'Start delivery'}
-          </button>
+          !relay.verified && !problem && <p className="relay-feedback" role="status">Waiting for an MCP agent to submit a plan</p>
         )}
         {problem && <p className="relay-feedback warning" role="alert"><CircleAlert size={17} />{problem}</p>}
         {failedTask && failedTask.message && <p className="relay-feedback negative" role="alert"><CircleAlert size={17} />{failedTask.message}</p>}
         {relay.verified && !running && destination && <p className="relay-feedback positive" role="status"><Check size={17} />Parcel verified at {destination.label}</p>}
-        {legs.length > 0 && <DeliveryRoute relay={relay} legs={legs} run={displayedRun} />}
+        {legs.length > 0 && <DeliveryRoute relay={relay} legs={legs} run={run} />}
       </div>
     </section>
   );

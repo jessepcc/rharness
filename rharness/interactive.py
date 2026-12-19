@@ -6,7 +6,7 @@ import asyncio
 from math import dist
 from secrets import randbits
 
-from .contracts import Manifest, Plan, Skill, Task
+from .contracts import Entity, Manifest, Plan, Skill, Task
 from .fleet import Fleet, Run
 from .sensors import SensorStore
 from .sim import ARM, CAMERA, VACUUM, Simulation
@@ -18,7 +18,7 @@ PARK = (4.325, 1.795)
 TOLERANCE = 1e-5
 
 
-def _motion(name: str, description: str, x: tuple, y: tuple) -> Skill:
+def _motion(name: str, description: str, x: tuple, y: tuple, effect: str) -> Skill:
     return Skill(
         name=name,
         description=description,
@@ -32,6 +32,8 @@ def _motion(name: str, description: str, x: tuple, y: tuple) -> Skill:
             "additionalProperties": False,
         },
         zones=["desk"],
+        effect=effect,
+        nominal_duration_s=1.0,
     )
 
 
@@ -48,6 +50,7 @@ def manifests() -> dict[str, Manifest]:
                     "Absolute tool XY in metres at travel height. Stay within 0.989 m of base.",
                     (3.10, 4.69),
                     (1.34, 1.82),
+                    "move",
                 ),
                 Skill(
                     name="suction",
@@ -59,6 +62,8 @@ def manifests() -> dict[str, Manifest]:
                         "additionalProperties": False,
                     },
                     zones=["desk"],
+                    effect="grasp",
+                    nominal_duration_s=0.5,
                 ),
             ],
         ),
@@ -73,6 +78,7 @@ def manifests() -> dict[str, Manifest]:
                     "Drive toward absolute floor XY in metres with brush on.",
                     (0.25, 4.8),
                     (-1.25, 0.8),
+                    "clean",
                 )
             ],
         ),
@@ -106,6 +112,7 @@ def run_summary(run: Run) -> dict:
 class InteractiveBackend(Simulation):
     name = "interactive"
     console_ui = False
+    fail_blocked_jobs = True
 
     def __init__(self, *, speed: float = 1.0, sensors: SensorStore | None = None) -> None:
         super().__init__(speed=speed)
@@ -117,11 +124,6 @@ class InteractiveBackend(Simulation):
         self._turn = asyncio.Lock()
         self._feedback: dict = {}
 
-    def create_mcp(self, fleet: Fleet, *, control: str = "all"):
-        from .interaction_api import interaction_mcp
-
-        return interaction_mcp(fleet, self)
-
     def install_routes(self, app, fleet: Fleet, controls) -> None:
         from .interaction_api import install_ingress
 
@@ -132,9 +134,26 @@ class InteractiveBackend(Simulation):
 
         return InteractiveScene(self.sensors)
 
+    def _workspace_entities(self) -> list[Entity]:
+        # Expose only static workspace limits, never ground-truth object poses.
+        return [
+            Entity(
+                id="desk",
+                kind="workspace",
+                label="Desk workcell",
+                zone="desk",
+                attributes={"park_xy": list(PARK), "vacuum_outside_at_x_le": DESK_X},
+            )
+        ]
+
     async def _observe(self, robot: str) -> dict:
         pose, joints, reading = await self._call(self._scene.readout, robot)
-        self._fleet.observe(robot, pose=pose, joints=joints)
+        if robot == ARM:
+            occupied = frozenset() if reading.get("parked", False) else frozenset({"desk"})
+        else:
+            occupied = frozenset() if reading["xy"][0] <= DESK_X else frozenset({"desk"})
+        self._fleet.observe(robot, pose=pose, joints=joints, occupied_zones=occupied)
+        self._fleet.set_entities(self._workspace_entities(), namespace=self.name)
         if robot in self._active:
             self._feedback = reading.copy()
         self.readings[robot] = reading
@@ -146,6 +165,53 @@ class InteractiveBackend(Simulation):
         await self._capture(robot)
         return self._fleet.snapshot(robot, CAMERA)
 
+    def blocked_zones(self) -> set[str]:
+        clear = all(
+            s.status == "fresh" and s.occupancy is not None and not s.occupancy.occupied
+            for s in self.sensors.observations()
+            if s.kind == "wifi_occupancy" and s.zone == "desk"
+        )
+        return set() if clear else {"desk"}
+
+    def task_zones(self, spec: Task, contract: Skill) -> tuple[str, ...]:
+        contract.resolve(spec.params)
+        if spec.skill == "sweep":
+            x = self.readings.get(VACUUM, {}).get("xy", [0.0])[0]
+            if x <= DESK_X and spec.params["x"] <= DESK_X:
+                return ()
+            return ("desk",)
+        return contract.resolve(spec.params)
+
+    def describe_block(self, spec: Task) -> str:
+        arm = spec.robot == ARM
+        parked = bool(self.readings.get(ARM, {}).get("parked", False))
+        outside = self.readings.get(VACUUM, {}).get("xy", [0.0])[0] <= DESK_X
+        target_outside = (spec.params.get("x", 0.0) <= DESK_X) if not arm else False
+        clear = "desk" not in self.blocked_zones()
+        try:
+            check_desk(
+                arm=arm,
+                parked=parked,
+                outside=outside,
+                target_outside=target_outside,
+                clear=clear,
+            )
+        except ValueError as exc:
+            return str(exc)
+        return "Required zone is blocked or occupied"
+
+    def check_revision(self, expected_revision: int | None) -> None:
+        if expected_revision is None:
+            raise ValueError("Revision required")
+        if expected_revision != self.revision:
+            raise ValueError("Stale revision, observe before acting")
+
+    def on_dispatch(self, tasks: list[Task]) -> None:
+        self.revision += 1
+        robot = tasks[0].robot
+        # A stop can arrive before the worker takes even its first measurement.
+        self._feedback = {**self.readings.get(robot, {}), "steps": 0, "reached": False}
+
     def validate_plan(self, tasks: list[Task]) -> None:
         if len(tasks) != 1 or self._fleet.resources()[0]:
             raise ValueError("Only one action at a time, with no quarantined resources")
@@ -155,33 +221,34 @@ class InteractiveBackend(Simulation):
             if dist(base, (task.params["x"], task.params["y"])) > 0.989:
                 raise ValueError("Target outside the arm workspace")
 
-    def observation(self) -> dict:
-        fleet: Fleet = self._fleet
+    def world_view(self, fleet: Fleet) -> dict:
         last = next(reversed(fleet.runs.values()), None)
         return {
             "revision": None if fleet.resources()[0] else self.revision,
+            "cursor": fleet.cursor,
             "robots": [
                 {**robot.view(), **self.readings[key], "step_m": STEP_M[key]}
                 for key, robot in fleet.robots.items()
             ],
+            "entities": [e.model_dump() for e in fleet.entities.values()],
             "sensors": [s.model_dump(mode="json") for s in self.sensors.observations()],
             "desk": {"park_xy": list(PARK), "vacuum_outside_at_x_le": DESK_X},
             "max_steps": MAX_STEPS,
             "last_run": run_summary(last) if last else None,
+            "locks": fleet.resources()[1],
+            "blocked_zones": sorted(fleet.blocked_zones()),
             "quarantine": fleet.quarantine,
         }
+
+    def observation(self) -> dict:
+        return self.world_view(self._fleet)
 
     async def act(self, revision: int, robot: str, skill: str, params: dict) -> dict:
         if self._turn.locked():
             raise ValueError("Action in progress")
         async with self._turn:
-            if revision != self.revision:
-                raise ValueError("Stale revision, observe before acting")
             task = Task(id="step", robot=robot, skill=skill, params=params, timeout_s=15)
-            run = self._fleet.dispatch(Plan(goal=skill, tasks=[task]))
-            self.revision += 1
-            # A stop can arrive before the worker takes even its first measurement.
-            self._feedback = {**self.readings[robot], "steps": 0, "reached": False}
+            run = self._fleet.dispatch(Plan(goal=skill, tasks=[task]), expected_revision=revision)
             job = run.jobs[task.id]
             try:
                 # A quarantined driver may outlive its run. Wait for the fleet's
@@ -193,8 +260,10 @@ class InteractiveBackend(Simulation):
                 raise
             return {
                 "run_id": run.id,
+                "task_id": task.id,
+                "cursor": self._fleet.cursor,
                 "status": job.status,
                 "message": "Stop unconfirmed" if robot in self._fleet.quarantine else job.message,
                 "feedback": self._feedback,
-                "observation": self.observation(),
+                "world": self.world_view(self._fleet),
             }

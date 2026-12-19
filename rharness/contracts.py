@@ -30,7 +30,10 @@ class Skill(Contract):
     params_schema: dict[str, JsonValue]
     zones: list[Name]
     zone_param: Name | None = None
-    effect: Literal["relocate"] | None = None
+    effect: Literal["relocate", "sort", "clean", "move", "grasp"] | None = None
+    nominal_duration_s: float | None = Field(default=None, gt=0, le=3600.0)
+    preconditions: list[str] = Field(default_factory=list, max_length=16)
+    postconditions: list[str] = Field(default_factory=list, max_length=16)
 
     @model_validator(mode="after")
     def check(self) -> Self:
@@ -97,6 +100,25 @@ class Manifest(Contract):
         raise ValueError(f"{self.id} does not offer {name}")
 
 
+class Entity(Contract):
+    """An object in the shared world that an agent may plan around."""
+
+    id: Name
+    kind: Name
+    label: str = Field(min_length=1, max_length=128)
+    zone: Name | None = None
+    pose: list[float] = Field(default_factory=list, max_length=6)
+    held_by: Name | None = None
+    attributes: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class TaskRef(Contract):
+    """Reference to a task in an existing run for cross-run dependencies."""
+
+    run_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    task_id: Name
+
+
 class Task(Contract):
     id: Name
     robot: Name
@@ -104,6 +126,8 @@ class Task(Contract):
     params: dict[str, JsonValue] = Field(default_factory=dict)
     timeout_s: float = Field(default=60.0, gt=0, le=3600.0)
     depends_on: list[Name] = Field(default_factory=list, max_length=64)
+    priority: int = Field(default=0, ge=-100, le=100)
+    after_tasks: list[TaskRef] = Field(default_factory=list, max_length=16)
 
 
 class Plan(Contract):

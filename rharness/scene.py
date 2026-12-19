@@ -7,6 +7,8 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from .contracts import Entity
+
 ARM = "arm_01"
 VACUUM = "vacuum_01"
 BLOCKS = ("cyan", "amber", "red")
@@ -18,6 +20,8 @@ CUP_OFFSET = 0.052
 CLEANING_RADIUS = 0.216
 BLOCK_CLEARANCE = 0.112
 ARM_PARK_OFFSET = (0.355, 0.155)
+# Desk floor mat centre x, centre y, half x, half y. Matches the desk_zone site.
+DESK_ZONE = (4.045, -0.070, 0.701, 0.778)
 ARM_JOINTS = ("shoulder_pan", "elbow_pan", "tool_slide")
 VACUUM_JOINTS = ("base_x", "base_y", "base_yaw", "left_wheel", "right_wheel")
 
@@ -79,6 +83,52 @@ class Scene:
                 return self._vacuum(room)
             raise ValueError(f"Unknown cleaning zone {room!r}")
         raise ValueError(f"Unsupported skill or parameters for {robot}: {skill}")
+
+    def entities(self) -> list[Entity]:
+        """Objects an agent can plan around. Positions are ground truth in this simulator."""
+        found = []
+        for color in BLOCKS:
+            target = self.data.site(f"{color}_target").xpos
+            found.append(
+                Entity(
+                    id=f"{color}_block",
+                    kind="block",
+                    label=f"{color} block",
+                    zone="desk",
+                    pose=[round(float(v), 4) for v in self._block_position(color)],
+                    held_by=ARM if self._held == color else None,
+                    attributes={
+                        "color": color,
+                        "sorted": self._sorted(color),
+                        "target_xyz": [round(float(v), 4) for v in target],
+                    },
+                )
+            )
+        for room, markers in self._dirt.items():
+            remaining = sum(1 for name, _ in markers if self.data.body(name).xpos[2] > 0)
+            found.append(
+                Entity(
+                    id=f"debris_{room}",
+                    kind="debris_zone",
+                    label=f"{room.replace('_', ' ')} debris",
+                    zone=room,
+                    attributes={"remaining": remaining, "total": len(markers)},
+                )
+            )
+        return found
+
+    def occupied_zones(self, robot: str) -> frozenset[str]:
+        """Zones this robot still occupies, whether or not a skill is running."""
+        if robot == ARM:
+            tip = self.data.site("tool_tip").xpos[:2]
+            parked = self._held is None and float(np.linalg.norm(tip - self._arm_park)) <= 1e-3
+            return frozenset() if parked else frozenset({"desk"})
+        x, y = self.data.body("vacuum_base").xpos[:2]
+        inside = (
+            abs(x - DESK_ZONE[0]) <= DESK_ZONE[2] + CLEANING_RADIUS
+            and abs(y - DESK_ZONE[1]) <= DESK_ZONE[3] + CLEANING_RADIUS
+        )
+        return frozenset({"desk"}) if inside else frozenset()
 
     def observe(self, robot: str) -> tuple[list[float], dict[str, float]]:
         if robot == ARM:

@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from random import Random
 from xml.etree import ElementTree as ET
 
 import mujoco
 
-from .delivery import Station
-
 ASSETS = Path(__file__).with_name("assets")
+
+
+@dataclass(frozen=True)
+class Station:
+    id: str
+    label: str
+    xyz: tuple[float, float, float]
 
 
 def _pad(world: ET.Element, station: Station, number: int) -> None:

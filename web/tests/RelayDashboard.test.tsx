@@ -2,7 +2,9 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { post, useRuntime } from '../src/runtime';
-import type { RelayLeg, RelayState, Robot, Run, RuntimeState, Task } from '../src/runtime';
+import type { RelayState, Robot, Run, RuntimeState, Task } from '../src/runtime';
+
+type RelayLeg = { robot: string; skill: string; source: string; target: string };
 
 vi.mock('../src/runtime', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/runtime')>(),
@@ -28,7 +30,7 @@ const relay: RelayState = {
     { id: 'spare', label: 'Spare shelf', blocked: false, reachable_by: robots.map(({ id }) => id), xyz: [1, 1, 0] },
     { id: 'z', label: 'Packing bay', blocked: false, reachable_by: ['courier_east'], xyz: [2, 0, 0] },
   ],
-  destination: 'z', route, problem: null, verified: false, run_id: null,
+  destination: 'z', problem: null, verified: false, run_id: null,
 };
 
 function provide(observation: Partial<RelayState> = {}, runs: Run[] = []) {
@@ -78,7 +80,7 @@ describe('parcel relay console', () => {
     expect(screen.getByAltText('Live workcell camera').getAttribute('src')).toBe(fresh);
   });
 
-  it('shows one workcell camera and the route supplied by observation', async () => {
+  it('shows one workcell camera and waits for an agent plan', async () => {
     provide();
     render(<App />);
 
@@ -86,26 +88,24 @@ describe('parcel relay console', () => {
     expect(screen.getByRole('heading', { name: 'Deliver to Packing bay' })).toBeTruthy();
     expect(screen.getByText('Sample parcel')).toBeTruthy();
     expect(screen.getByText('plan_delivery')).toBeTruthy();
-    const legs = within(screen.getByRole('list', { name: 'Route legs' })).getAllByRole('listitem');
-    expect(legs[0].textContent).toContain('Loader five');
-    expect(legs[0].textContent).toContain('Arrival dock');
-    expect(legs[1].textContent).toContain('Handoff at Buffer shelf');
-    expect(legs[1].textContent).toContain('Courier east');
-
-    await clickButton('Start delivery');
-    expect(post).toHaveBeenLastCalledWith('/api/demo', undefined);
+    expect(screen.getByText('Waiting for an MCP agent to submit a plan')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Start delivery|Retry delivery/ })).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Route legs' })).toBeNull();
     await clickButton('Shuffle scene');
     expect(post).toHaveBeenLastCalledWith('/api/relay/shuffle', {});
   });
 
-  it('verifies a handoff from the observed parcel and allows a reversed route after delivery', async () => {
+  it('shows the agent-submitted route and verifies a handoff from the observed parcel', async () => {
     const running: Run = {
       id: 'current', goal: 'Deliver a parcel', status: 'running',
       tasks: [task(route[0], 0, 'succeeded', 1), { ...task(route[1], 1, 'running', 0.4), message: 'Approaching parcel' }],
     };
-    provide({ run_id: running.id, parcel: { ...relay.parcel, at: 'buffer' }, route: route.slice(1) }, [running]);
+    provide({ run_id: running.id, parcel: { ...relay.parcel, at: 'buffer' } }, [running]);
     const { rerender } = render(<App />);
 
+    const legs = within(screen.getByRole('list', { name: 'Route legs' })).getAllByRole('listitem');
+    expect(legs[0].textContent).toContain('Loader five');
+    expect(legs[1].textContent).toContain('Courier east');
     expect(screen.getByText('Ready for handoff at Buffer shelf')).toBeTruthy();
     expect(screen.queryByText('Handoff verified at Buffer shelf')).toBeNull();
     expect(screen.getByRole('progressbar', { name: 'Delivery progress' }).getAttribute('aria-valuenow')).toBe('70');
@@ -114,7 +114,7 @@ describe('parcel relay console', () => {
     const destination = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Destination' });
     expect(destination.disabled).toBe(true);
 
-    provide({ run_id: running.id, parcel: { ...relay.parcel, at: null, held_by: 'courier_east' }, route: [] }, [running]);
+    provide({ run_id: running.id, parcel: { ...relay.parcel, at: null, held_by: 'courier_east' } }, [running]);
     rerender(<App />);
     expect(screen.getByText('Held by Courier east')).toBeTruthy();
     expect(screen.getByText('Handoff verified at Buffer shelf')).toBeTruthy();
@@ -123,63 +123,51 @@ describe('parcel relay console', () => {
 
     const delivered: Run = { ...running, status: 'succeeded', tasks: route.map((leg, index) => task(leg, index, 'succeeded', 1)) };
     const atDestination = { ...relay.parcel, at: 'z' };
-    provide({ run_id: delivered.id, parcel: atDestination, route: [], verified: true }, [delivered]);
+    provide({ run_id: delivered.id, parcel: atDestination, verified: true }, [delivered]);
     rerender(<App />);
     expect(screen.getByText('Parcel verified at Packing bay')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Completed route' })).toBeTruthy();
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start delivery' }).disabled).toBe(true);
 
     await act(async () => { fireEvent.change(destination, { target: { value: 'a' } }); });
     expect(post).toHaveBeenLastCalledWith('/api/relay/target', { destination: 'a' });
-    const reverseRoute = [...route].reverse().map((leg) => ({ ...leg, source: leg.target, target: leg.source }));
-    provide({ parcel: atDestination, destination: 'a', route: reverseRoute }, [delivered]);
+    provide({ parcel: atDestination, destination: 'a' }, [delivered]);
     rerender(<App />);
     expect(screen.getByRole('heading', { name: 'Deliver to Arrival dock' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Completed route' })).toBeNull();
-    const legs = within(screen.getByRole('list', { name: 'Route legs' })).getAllByRole('listitem');
-    expect(legs[0].textContent).toContain('Courier east');
-    expect(legs[1].textContent).toContain('Handoff at Buffer shelf');
-    expect(legs[1].textContent).toContain('Loader five');
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start delivery' }).disabled).toBe(false);
+    expect(screen.getByText('Waiting for an MCP agent to submit a plan')).toBeTruthy();
   });
 
-  it('requests a pad change, displays a replanned route, and prevents impossible delivery', async () => {
+  it('requests a pad change from the operator', async () => {
     provide();
     const { rerender } = render(<App />);
     await clickButton('Block Buffer shelf');
     expect(post).toHaveBeenLastCalledWith('/api/relay/pad', { station: 'buffer', blocked: true });
 
-    const alternate = [{ ...route[0], target: 'spare' }, { ...route[1], source: 'spare' }];
     const blocked = [relay.stations[0], { ...relay.stations[1], blocked: true }, ...relay.stations.slice(2)];
-    provide({ stations: blocked, route: alternate });
+    provide({ stations: blocked });
     rerender(<App />);
-    expect(screen.getByText('Handoff at Spare shelf')).toBeTruthy();
     expect(screen.queryByRole('option', { name: 'Buffer shelf' })).toBeNull();
-    await clickButton('Block Spare shelf');
-    expect(post).toHaveBeenLastCalledWith('/api/relay/pad', { station: 'spare', blocked: true });
-
-    const problem = 'No reachable path through the shared shelves.';
-    provide({ stations: blocked.map((station) => station.id === 'spare' ? { ...station, blocked: true } : station), route: [], problem });
-    rerender(<App />);
-    expect(screen.getByRole('alert').textContent).toBe(problem);
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start delivery' }).disabled).toBe(true);
     await clickButton('Unblock Buffer shelf');
     expect(post).toHaveBeenLastCalledWith('/api/relay/pad', { station: 'buffer', blocked: false });
+
+    const problem = 'An arm stopped away from park.';
+    provide({ problem });
+    rerender(<App />);
+    expect(screen.getByRole('alert').textContent).toBe(problem);
   });
 
-  it('shows remaining travel after an agent stops at the handoff', () => {
+  it('shows the remaining work after an agent stops at the handoff', () => {
     const partial: Run = {
       id: 'to_pad', goal: 'Move to buffer', status: 'succeeded',
       tasks: [task(route[0], 0, 'succeeded', 1)],
     };
-    provide({ run_id: partial.id, route: [route[1]], parcel: { ...relay.parcel, at: 'buffer' } }, [partial]);
+    provide({ run_id: partial.id, parcel: { ...relay.parcel, at: 'buffer' } }, [partial]);
     render(<App />);
     expect(screen.queryByText('Completed route')).toBeNull();
-    expect(screen.getByText('Planned route')).toBeTruthy();
+    expect(screen.getByText('Agent route')).toBeTruthy();
     const legs = screen.getByRole('list', { name: 'Route legs' });
-    expect(legs.textContent).toContain('Courier east');
-    expect(legs.textContent).not.toContain('Loader five');
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start delivery' }).disabled).toBe(false);
+    expect(legs.textContent).toContain('Loader five');
+    expect(legs.textContent).not.toContain('Courier east');
   });
 
   it('shows only observed MCP calls in reverse order with a link to the trace', () => {

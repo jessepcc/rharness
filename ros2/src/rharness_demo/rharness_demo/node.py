@@ -29,9 +29,12 @@ from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import String
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
-from rharness.contracts import Manifest, Result
-from rharness.ros import CAMERA_NAME, ENVIRONMENT_TOPIC, ROBOT_IDS
+from rharness.contracts import Entity, Manifest, Result
+from rharness.ros import ENTITIES_TOPIC, ENVIRONMENT_TOPIC
 from rharness.sim import SimBackend
+
+DEMO_ROBOTS = ("arm_01", "vacuum_01")
+DEMO_CAMERA = "camera_3p"
 
 
 class DemoNode(Node):
@@ -51,6 +54,7 @@ class DemoNode(Node):
         self._stopping = False
         self._poses = {}
         self._joints = {}
+        self._occupied_zones: dict[str, list[str]] = {}
         self._manifest_pubs = {}
         self._joint_pubs = {}
         self._image_pubs = {}
@@ -60,11 +64,12 @@ class DemoNode(Node):
         # rclpy.Node owns _clock and supplies it to timers and action servers.
         self._clock_pub = self.create_publisher(Clock, "/clock", qos_profile_sensor_data)
         self._environment = self.create_publisher(String, ENVIRONMENT_TOPIC, 10)
+        self._entities_pub = self.create_publisher(String, ENTITIES_TOPIC, 10)
         self._tf = TransformBroadcaster(self)
         self._tf_static = StaticTransformBroadcaster(self)
         manifest_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._action_group = ReentrantCallbackGroup()
-        for robot in ROBOT_IDS:
+        for robot in DEMO_ROBOTS:
             self._manifest_pubs[robot] = self.create_publisher(
                 String, f"/{robot}/s1_manifest", manifest_qos
             )
@@ -72,10 +77,10 @@ class DemoNode(Node):
                 JointState, f"/{robot}/joint_states", qos_profile_sensor_data
             )
             self._image_pubs[robot] = self.create_publisher(
-                Image, f"/{robot}/{CAMERA_NAME}/image_raw", qos_profile_sensor_data
+                Image, f"/{robot}/{DEMO_CAMERA}/image_raw", qos_profile_sensor_data
             )
             self._info_pubs[robot] = self.create_publisher(
-                CameraInfo, f"/{robot}/{CAMERA_NAME}/camera_info", qos_profile_sensor_data
+                CameraInfo, f"/{robot}/{DEMO_CAMERA}/camera_info", qos_profile_sensor_data
             )
             self._servers.append(
                 ActionServer(
@@ -94,13 +99,13 @@ class DemoNode(Node):
         await self._sim.start(self)
         self._sim_started = True
         transforms = []
-        for robot in ROBOT_IDS:
+        for robot in DEMO_ROBOTS:
             position, orientation, fov = await self._sim.camera_calibration(robot)
             self._camera_fov[robot] = fov
             transform = TransformStamped()
             transform.header.frame_id = "world"
             transform.header.stamp = self._stamp
-            transform.child_frame_id = f"{robot}/{CAMERA_NAME}_optical_frame"
+            transform.child_frame_id = f"{robot}/{DEMO_CAMERA}_optical_frame"
             translation = transform.transform.translation
             translation.x, translation.y, translation.z = position
             rotation = transform.transform.rotation
@@ -113,15 +118,22 @@ class DemoNode(Node):
             self._manifests[manifest.id] = manifest
         self._publish_manifest(manifest.id)
 
-    def observe(self, robot, *, pose=None, joints=None):
+    def observe(self, robot, *, pose=None, joints=None, occupied_zones=None):
         with self._lock:
             if pose is not None:
                 self._poses[robot] = tuple(pose)
             if joints is not None:
                 self._joints[robot] = dict(joints)
+            if occupied_zones is not None:
+                self._occupied_zones[robot] = sorted(occupied_zones)
+
+    def set_entities(self, entities: list[Entity], *, namespace: str = "default"):
+        del namespace
+        payload = [Entity.model_validate(e.model_dump()).model_dump(mode="json") for e in entities]
+        self._entities_pub.publish(String(data=json.dumps(payload)))
 
     def frame(self, robot, camera, jpeg):
-        if robot not in self._camera_fov or camera != CAMERA_NAME:
+        if robot not in self._camera_fov or camera != DEMO_CAMERA:
             return
         with PillowImage.open(io.BytesIO(jpeg)) as frame:
             rgb = frame.convert("RGB")
@@ -134,7 +146,7 @@ class DemoNode(Node):
             data=array("B", rgb.tobytes()),
         )
         image.header.stamp = self._stamp
-        image.header.frame_id = f"{robot}/{CAMERA_NAME}_optical_frame"
+        image.header.frame_id = f"{robot}/{DEMO_CAMERA}_optical_frame"
         fov = self._camera_fov[robot]
         focal = height / (2 * math.tan(math.radians(fov) / 2))
         cx, cy = (width - 1) / 2, (height - 1) / 2
@@ -158,9 +170,14 @@ class DemoNode(Node):
         with self._lock:
             manifest = self._manifests.get(robot)
             active = robot in self._reservations
+            occupied = list(self._occupied_zones.get(robot, ()))
         if manifest is not None:
             data = manifest.model_dump(mode="json")
-            data.update(heartbeat_unix_s=time.time(), status="busy" if active else "ready")
+            data.update(
+                heartbeat_unix_s=time.time(),
+                status="busy" if active else "ready",
+                occupied_zones=occupied,
+            )
             self._manifest_pubs[robot].publish(String(data=json.dumps(data)))
 
     def _publish_state(self):

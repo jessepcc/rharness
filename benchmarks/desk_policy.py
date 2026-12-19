@@ -73,7 +73,7 @@ async def tidy(client, *, camera: str | None = None) -> dict:
 
     An optional independent camera must use the fixed bench calibration above.
     """
-    state = await client.call("observe")
+    state = await client.call("get_world_state")
     picker = _robot(state, "move_tool", "suction")
     if state["revision"] is None or picker["attached"]:
         raise RuntimeError("The desk policy needs an idle fleet and an empty gripper")
@@ -86,9 +86,14 @@ async def tidy(client, *, camera: str | None = None) -> dict:
     async def act(robot: str, skill: str, **params) -> dict:
         nonlocal state, actions
         result = await client.call(
-            "act", revision=state["revision"], robot=robot, skill=skill, params=params
+            "dispatch_skill",
+            robot=robot,
+            skill=skill,
+            params=params,
+            expected_revision=state["revision"],
+            wait=True,
         )
-        state = result["observation"]
+        state = result["world"]
         actions += 1
         return result
 

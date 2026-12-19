@@ -1,13 +1,18 @@
-"""Cancellation bridge regressions that can run without ROS libraries."""
+"""Dynamic discovery, entity ingestion and cancellation tests without ROS libraries."""
 
 import asyncio
+import io
+import json
+import time
 from concurrent.futures import Future
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from rharness import ros
-from rharness.contracts import StopUnconfirmed
+from rharness.contracts import Manifest, Skill, StopUnconfirmed
+from rharness.fleet import Fleet
 
 
 class _Goal:
@@ -45,6 +50,27 @@ class _Client:
         return self.acceptance
 
 
+def _manifest(robot="ur5_left", hardware="UR5e", cameras=("wrist_cam",)):
+    return Manifest(
+        id=robot,
+        policy="external_controller",
+        hardware=hardware,
+        cameras=list(cameras),
+        skills=[
+            Skill(
+                name="pick",
+                description="Pick an item from the station.",
+                params_schema={
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+                zones=["cell_a"],
+            )
+        ],
+    )
+
+
 @pytest.mark.parametrize("confirm_stop", [True, False])
 async def test_cancel_goal_even_when_ros_accepts_after_cancel(monkeypatch, confirm_stop):
     monkeypatch.setattr(ros, "_CANCEL_GRACE_S", 0.1)
@@ -80,36 +106,113 @@ async def test_cancel_goal_even_when_ros_accepts_after_cancel(monkeypatch, confi
     assert goal.cancel_requests == 1
 
 
-async def test_manifest_validation_and_sensors():
-    import io
-    import json
-    import time
+async def test_dynamic_discovery_attaches_arbitrary_robots_and_cameras():
+    topics = [
+        ("/ur5_left/s1_manifest", ["std_msgs/msg/String"]),
+        ("/mobile_07/s1_manifest", ["std_msgs/msg/String"]),
+        ("/bad-name/s1_manifest", ["std_msgs/msg/String"]),
+        ("/wrong_type/s1_manifest", ["std_msgs/msg/Int32"]),
+        ("/unrelated/topic", ["std_msgs/msg/String"]),
+    ]
+    created_subs = []
+    destroyed_subs = []
+    created_clients = []
 
-    from PIL import Image
+    class FakeNode:
+        def get_topic_names_and_types(self):
+            return topics
 
-    from rharness.fleet import Fleet
-    from rharness.sim import ARM, MANIFESTS
+        def create_subscription(self, msg_type, topic, cb, qos):
+            sub = SimpleNamespace(topic=topic, cb=cb, qos=qos)
+            created_subs.append(sub)
+            return sub
+
+        def destroy_subscription(self, sub):
+            destroyed_subs.append(sub.topic)
 
     backend = ros.RosBackend()
+    backend._node = FakeNode()
+    backend._action_client_cls = lambda node, action, name: (
+        created_clients.append(name) or SimpleNamespace(name=name, destroy=lambda: None)
+    )
+    backend._action = object()
+    backend._msg_string = object()
+    backend._msg_joint = object()
+    backend._msg_image = object()
+    backend._qos_manifest = object()
+    backend._qos_sensor = object()
+    backend._loop = asyncio.get_running_loop()
+    backend._fleet = Fleet(backend)
+
+    backend._discover_robots()
+    assert backend._attached == {"ur5_left", "mobile_07"}
+    assert set(created_clients) == {"/ur5_left/execute_skill", "/mobile_07/execute_skill"}
+    # Rediscovery is idempotent.
+    backend._discover_robots()
+    assert len(created_clients) == 2
+
+    # Non-MuJoCo hardware and custom cameras are accepted dynamically.
+    m = _manifest("ur5_left", hardware="UR5e", cameras=("wrist_cam", "overhead"))
+    payload = {
+        **m.model_dump(),
+        "heartbeat_unix_s": time.time(),
+        "status": "ready",
+        "occupied_zones": ["cell_a"],
+    }
+    backend._on_manifest("ur5_left", SimpleNamespace(data=json.dumps(payload)))
+    await asyncio.sleep(0)
+    assert backend._fleet.robots["ur5_left"].online
+    assert backend._fleet.robots["ur5_left"].manifest.hardware == "UR5e"
+    assert backend._fleet.robots["ur5_left"].occupied_zones == frozenset({"cell_a"})
+    assert {s.topic for s in created_subs if "image_raw" in s.topic} == {
+        "/ur5_left/wrist_cam/image_raw",
+        "/ur5_left/overhead/image_raw",
+    }
+
+    # Removing a camera destroys its subscription and subscribes to the replacement.
+    m2 = _manifest("ur5_left", hardware="UR5e", cameras=("wrist_cam",))
+    payload2 = {**m2.model_dump(), "heartbeat_unix_s": time.time(), "status": "ready"}
+    backend._on_manifest("ur5_left", SimpleNamespace(data=json.dumps(payload2)))
+    assert "/ur5_left/overhead/image_raw" in destroyed_subs
+
+    # Allow-list filter works when explicitly configured.
+    filtered = ros.RosBackend(allowed_robots={"only_one"}, allowed_hardware={"UR5e"})
+    filtered._node = FakeNode()
+    filtered._action_client_cls = lambda node, action, name: SimpleNamespace(
+        name=name, destroy=lambda: None
+    )
+    filtered._action = filtered._msg_string = filtered._msg_joint = filtered._msg_image = object()
+    filtered._qos_manifest = filtered._qos_sensor = object()
+    filtered._loop = asyncio.get_running_loop()
+    filtered._fleet = Fleet(filtered)
+    filtered._discover_robots()
+    assert filtered._attached == set()
+
+
+async def test_manifest_validation_sensors_tf_and_entities():
+    backend = ros.RosBackend(allowed_hardware={"MuJoCo"})
     fleet = Fleet(backend)
     backend._loop = asyncio.get_running_loop()
     backend._fleet = fleet
-    manifest = {**MANIFESTS[ARM].model_dump(), "heartbeat_unix_s": time.time(), "status": "ready"}
+    m = _manifest("arm_01", hardware="MuJoCo", cameras=("wrist_cam",))
+    manifest = {**m.model_dump(), "heartbeat_unix_s": time.time(), "status": "ready"}
     for bad in (
         {"id": "other"},
         {"hardware": "physical"},
         {"status": "error"},
         {"heartbeat_unix_s": 0},
+        {"occupied_zones": ["bad zone!"]},
     ):
-        backend._on_manifest(ARM, SimpleNamespace(data=json.dumps(manifest | bad)))
+        backend._on_manifest("arm_01", SimpleNamespace(data=json.dumps(manifest | bad)))
     await asyncio.sleep(0)
     assert not fleet.robots
-    backend._on_manifest(ARM, SimpleNamespace(data=json.dumps(manifest)))
-    await asyncio.sleep(0)
-    assert fleet.robots[ARM].online
 
-    backend._on_joints(ARM, SimpleNamespace(name=["a"], position=[1.0]))
-    backend._on_joints(ARM, SimpleNamespace(name=["a"], position=[float("nan")]))
+    backend._on_manifest("arm_01", SimpleNamespace(data=json.dumps(manifest)))
+    await asyncio.sleep(0)
+    assert fleet.robots["arm_01"].online
+
+    backend._on_joints("arm_01", SimpleNamespace(name=["a"], position=[1.0]))
+    backend._on_joints("arm_01", SimpleNamespace(name=["a"], position=[float("nan")]))
     transform = SimpleNamespace(
         header=SimpleNamespace(frame_id="world"),
         child_frame_id="arm_01/base_link",
@@ -121,12 +224,31 @@ async def test_manifest_validation_and_sensors():
     frame = SimpleNamespace(
         encoding="rgb8", width=2, height=1, step=8, data=bytes([240, 0, 0] * 2 + [0, 0])
     )
-    backend._on_image(ARM, frame)
+    backend._on_image("arm_01", "wrist_cam", frame)
     await asyncio.sleep(0)
-    assert fleet.robots[ARM].pose == [1, 2, 0]
-    assert fleet.robots[ARM].joints == {"a": 1}
-    image = Image.open(io.BytesIO(fleet.snapshot(ARM, ros.CAMERA_NAME)))
+    assert fleet.robots["arm_01"].pose == [1, 2, 0]
+    assert fleet.robots["arm_01"].joints == {"a": 1}
+    image = Image.open(io.BytesIO(fleet.snapshot("arm_01", "wrist_cam")))
     assert image.size == (2, 1) and image.getpixel((1, 0))[0] > 200
+
+    # Valid entity list updates shared world state; malformed payloads are ignored.
+    good_entities = [
+        {
+            "id": "pallet_1",
+            "kind": "pallet",
+            "label": "Inbound pallet",
+            "zone": "cell_a",
+            "pose": [1.0, 2.0, 0.0],
+            "held_by": None,
+            "attributes": {"weight_kg": 4.2},
+        }
+    ]
+    backend._on_entities(SimpleNamespace(data=json.dumps({"not": "a list"})))
+    backend._on_entities(SimpleNamespace(data=json.dumps([{"bad": True}])))
+    backend._on_entities(SimpleNamespace(data=json.dumps(good_entities)))
+    await asyncio.sleep(0)
+    assert set(fleet.entities) == {"pallet_1"}
+    assert fleet.entities["pallet_1"].kind == "pallet"
 
 
 async def test_no_ros_goal_sent_without_discovery():

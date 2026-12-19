@@ -115,15 +115,15 @@ async def trial(offset: float, *, drift: bool = False, evidence: Path | None = N
         if evidence:
             final = await backend.capture(VACUUM)
             await asyncio.to_thread(evidence.with_suffix(".final.jpg").write_bytes, final)
-        actions = [r.structuredContent for name, _, r in client.history if name == "act"]
+        actions = [r.structuredContent for name, _, r in client.history if name == "dispatch_skill"]
         truth = await backend._call(evaluate, scene)
         return {
             "offset_m": offset,
             "moved_after_exposure": drift,
             "estimate_error_mm": round(dist(result["pick_xy"], xy) * 1000, 2),
             "actions": len(actions),
-            "arm_actions": sum(a["observation"]["last_run"]["robot"] == ARM for a in actions),
-            "vacuum_actions": sum(a["observation"]["last_run"]["robot"] == VACUUM for a in actions),
+            "arm_actions": sum(a["world"]["last_run"]["robot"] == ARM for a in actions),
+            "vacuum_actions": sum(a["world"]["last_run"]["robot"] == VACUUM for a in actions),
             "partial_moves": sum(
                 a["status"] == "succeeded" and not a["feedback"]["reached"] for a in actions
             ),

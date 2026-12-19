@@ -1,27 +1,31 @@
-"""Optional ROS 2 transport for the virtual S1 fleet."""
+"""Optional ROS 2 transport with dynamic robot, camera and entity discovery."""
+
+from __future__ import annotations
 
 import asyncio
 import io
 import json
 import math
+import re
 import threading
 import time
 from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING
 
-from .contracts import Manifest, Result, StopUnconfirmed
+from .contracts import Entity, Manifest, Result, StopUnconfirmed
 
 if TYPE_CHECKING:
     from .fleet import Fleet
 
 
-ROBOT_IDS = ("arm_01", "vacuum_01")
-CAMERA_NAME = "camera_3p"
 ENVIRONMENT_TOPIC = "/rharness/environment_changed"
+ENTITIES_TOPIC = "/rharness/entities"
 
+_MANIFEST_TOPIC_RE = re.compile(r"^/([a-zA-Z][a-zA-Z0-9_]{0,62})/s1_manifest$")
 _CANCEL_GRACE_S = 3.0
 _MANIFEST_MAX_AGE_S = 10.0
+_MAX_PAYLOAD_BYTES = 65536
 
 
 class _CancellationRequested(Exception):
@@ -63,15 +67,30 @@ async def _wait_for_ros(future, cancellation, deadline):
 class RosBackend:
     """Bridge ROS callbacks to the asyncio thread that owns the fleet."""
 
-    def __init__(self):
+    name = "ros"
+
+    def __init__(
+        self,
+        *,
+        allowed_robots: set[str] | None = None,
+        allowed_hardware: set[str] | None = None,
+        discovery_period_s: float = 0.5,
+    ):
+        self._allowed_robots = set(allowed_robots) if allowed_robots is not None else None
+        self._allowed_hardware = set(allowed_hardware) if allowed_hardware is not None else None
+        self._discovery_period_s = discovery_period_s
         self._loop = None
         self._node = None
         self._executor = None
         self._thread = None
-        self._clients = {}
-        self._heard_at = {}
+        self._discovery_timer = None
+        self._attached: set[str] = set()
+        self._clients: dict[str, object] = {}
+        self._subs: list[object] = []
+        self._camera_subs: dict[tuple[str, str], object] = {}
+        self._heard_at: dict[str, float] = {}
 
-    async def start(self, fleet: "Fleet"):
+    async def start(self, fleet: Fleet):
         if self._node is not None:
             raise RuntimeError("The ROS backend is already running")
         try:
@@ -96,38 +115,33 @@ class RosBackend:
         self._loop = asyncio.get_running_loop()
         self._action = ExecuteSkill
         self._goal_status = GoalStatus
+        self._action_client_cls = ActionClient
+        self._msg_string = String
+        self._msg_joint = JointState
+        self._msg_image = Image
+        self._qos_manifest = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self._qos_sensor = qos_profile_sensor_data
         self._context = Context()
         rclpy.init(context=self._context)
         try:
             self._node = Node("rharness_client", context=self._context)
             self._executor = SingleThreadedExecutor(context=self._context)
             self._executor.add_node(self._node)
-            manifest_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-            for robot in ROBOT_IDS:
-                self._clients[robot] = ActionClient(
-                    self._node, ExecuteSkill, f"/{robot}/execute_skill"
-                )
+            self._subs.append(self._node.create_subscription(TFMessage, "/tf", self._on_tf, 10))
+            self._subs.append(
                 self._node.create_subscription(
-                    String, f"/{robot}/s1_manifest", partial(self._on_manifest, robot), manifest_qos
+                    String,
+                    ENVIRONMENT_TOPIC,
+                    lambda message: self._deliver(fleet.change, message.data),
+                    10,
                 )
-                self._node.create_subscription(
-                    JointState,
-                    f"/{robot}/joint_states",
-                    partial(self._on_joints, robot),
-                    qos_profile_sensor_data,
-                )
-                self._node.create_subscription(
-                    Image,
-                    f"/{robot}/{CAMERA_NAME}/image_raw",
-                    partial(self._on_image, robot),
-                    qos_profile_sensor_data,
-                )
-            self._node.create_subscription(TFMessage, "/tf", self._on_tf, 10)
-            self._node.create_subscription(
-                String,
-                ENVIRONMENT_TOPIC,
-                lambda message: self._deliver(fleet.change, message.data),
-                10,
+            )
+            self._subs.append(
+                self._node.create_subscription(String, ENTITIES_TOPIC, self._on_entities, 10)
+            )
+            self._discover_robots()
+            self._discovery_timer = self._node.create_timer(
+                self._discovery_period_s, self._discover_robots
             )
             self._thread = threading.Thread(
                 target=self._executor.spin, name="rharness-ros", daemon=True
@@ -136,6 +150,58 @@ class RosBackend:
         except BaseException:
             await self.close()
             raise
+
+    def _discover_robots(self) -> None:
+        if self._node is None:
+            return
+        for topic, types in self._node.get_topic_names_and_types():
+            match = _MANIFEST_TOPIC_RE.match(topic)
+            if not match or "std_msgs/msg/String" not in types:
+                continue
+            robot = match.group(1)
+            if self._allowed_robots is not None and robot not in self._allowed_robots:
+                continue
+            if robot not in self._attached:
+                self._attach_robot(robot)
+
+    def _attach_robot(self, robot: str) -> None:
+        self._attached.add(robot)
+        self._clients[robot] = self._action_client_cls(
+            self._node, self._action, f"/{robot}/execute_skill"
+        )
+        self._subs.append(
+            self._node.create_subscription(
+                self._msg_string,
+                f"/{robot}/s1_manifest",
+                partial(self._on_manifest, robot),
+                self._qos_manifest,
+            )
+        )
+        self._subs.append(
+            self._node.create_subscription(
+                self._msg_joint,
+                f"/{robot}/joint_states",
+                partial(self._on_joints, robot),
+                self._qos_sensor,
+            )
+        )
+
+    def _sync_cameras(self, robot: str, cameras: list[str]) -> None:
+        if self._node is None:
+            return
+        desired = {(robot, cam) for cam in cameras}
+        existing = {key for key in self._camera_subs if key[0] == robot}
+        for key in existing - desired:
+            sub = self._camera_subs.pop(key)
+            self._node.destroy_subscription(sub)
+        for key in desired - existing:
+            _, cam = key
+            self._camera_subs[key] = self._node.create_subscription(
+                self._msg_image,
+                f"/{robot}/{cam}/image_raw",
+                partial(self._on_image, robot, cam),
+                self._qos_sensor,
+            )
 
     async def close(self):
         self._loop = None
@@ -146,9 +212,19 @@ class RosBackend:
             await asyncio.to_thread(self._thread.join)
             self._thread = None
         if self._node is not None:
+            if self._discovery_timer is not None:
+                self._node.destroy_timer(self._discovery_timer)
+                self._discovery_timer = None
+            for sub in self._camera_subs.values():
+                self._node.destroy_subscription(sub)
+            self._camera_subs.clear()
+            for sub in self._subs:
+                self._node.destroy_subscription(sub)
+            self._subs.clear()
             for client in self._clients.values():
                 client.destroy()
             self._clients.clear()
+            self._attached.clear()
             self._node.destroy_node()
             self._node = None
         if getattr(self, "_context", None) is not None:
@@ -162,30 +238,56 @@ class RosBackend:
             loop.call_soon_threadsafe(partial(callback, *args, **kwargs))
 
     def _on_manifest(self, robot, message):
-        if len(message.data) > 65536:
+        if len(message.data) > _MAX_PAYLOAD_BYTES:
             return
         try:
             data = json.loads(message.data)
+            if not isinstance(data, dict) or data.get("id") != robot:
+                return
+            if self._allowed_robots is not None and robot not in self._allowed_robots:
+                return
             if (
-                not isinstance(data, dict)
-                or data.get("id") != robot
-                or data.get("hardware") != "MuJoCo"
+                self._allowed_hardware is not None
+                and data.get("hardware") not in self._allowed_hardware
             ):
                 return
             stamp = data.pop("heartbeat_unix_s", None)
             status = data.pop("status", None)
+            raw_zones = data.pop("occupied_zones", None)
             if status not in ("ready", "busy") or type(stamp) not in (int, float):
                 return
             if not math.isfinite(stamp) or abs(time.time() - stamp) > _MANIFEST_MAX_AGE_S:
                 return
+            occupied_zones = None
+            if raw_zones is not None:
+                if not isinstance(raw_zones, list) or not all(
+                    isinstance(z, str) and z.isidentifier() and z.isascii() for z in raw_zones
+                ):
+                    return
+                occupied_zones = tuple(raw_zones)
             manifest = Manifest.model_validate(data)
         except (ValueError, OverflowError, RecursionError):
             return
-        self._deliver(self._register, manifest)
+        self._sync_cameras(robot, manifest.cameras)
+        self._deliver(self._register, manifest, occupied_zones)
 
-    def _register(self, manifest):
+    def _register(self, manifest: Manifest, occupied_zones: tuple[str, ...] | None = None):
         self._heard_at[manifest.id] = asyncio.get_running_loop().time()
         self._fleet.register(manifest)
+        if occupied_zones is not None:
+            self._fleet.observe(manifest.id, occupied_zones=occupied_zones)
+
+    def _on_entities(self, message):
+        if len(message.data) > _MAX_PAYLOAD_BYTES:
+            return
+        try:
+            raw = json.loads(message.data)
+            if not isinstance(raw, list):
+                return
+            entities = [Entity.model_validate(item) for item in raw]
+        except (ValueError, OverflowError, RecursionError):
+            return
+        self._deliver(self._fleet.set_entities, entities, namespace="ros")
 
     def _on_joints(self, robot, message):
         if len(message.name) != len(message.position):
@@ -196,7 +298,10 @@ class RosBackend:
         self._deliver(self._fleet.observe, robot, joints=joints)
 
     def _on_tf(self, message):
-        base_frames = {f"{robot}/base_link": robot for robot in ROBOT_IDS}
+        known = self._attached | (
+            set(self._fleet.robots) if getattr(self, "_fleet", None) else set()
+        )
+        base_frames = {f"{robot}/base_link": robot for robot in known}
         for transform in message.transforms:
             if transform.header.frame_id != "world":
                 continue
@@ -213,7 +318,7 @@ class RosBackend:
             if all(math.isfinite(value) for value in pose):
                 self._deliver(self._fleet.observe, robot, pose=pose)
 
-    def _on_image(self, robot, message):
+    def _on_image(self, robot, camera, message):
         from PIL import Image
 
         width, height = message.width, message.height
@@ -227,7 +332,7 @@ class RosBackend:
             )
             with io.BytesIO() as output:
                 image.save(output, format="JPEG", quality=85)
-                self._deliver(self._fleet.frame, robot, CAMERA_NAME, output.getvalue())
+                self._deliver(self._fleet.frame, robot, camera, output.getvalue())
         except (ValueError, OSError):
             return
 
@@ -331,13 +436,3 @@ class RosBackend:
                 return self._terminal(await asyncio.shield(result_future))
         except Exception as error:
             raise StopUnconfirmed(f"ROS action could not confirm a stop for {robot}") from error
-
-    def install_routes(self, app, fleet: "Fleet", controls) -> None:
-        from .apartment import DEMO
-
-        @app.post("/api/demo")
-        async def demo():
-            if controls.locked() or any(r.status == "running" for r in fleet.runs.values()):
-                raise ValueError("Finish the current mission first")
-            async with controls:
-                return fleet.dispatch(DEMO).view()

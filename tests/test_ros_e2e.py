@@ -5,10 +5,13 @@ import json
 import sys
 
 import pytest
+from apartment_plan import DEMO
 
-from rharness.apartment import DEMO
 from rharness.fleet import Fleet
-from rharness.ros import CAMERA_NAME, ROBOT_IDS, RosBackend
+from rharness.ros import RosBackend
+
+ROBOT_IDS = ("arm_01", "vacuum_01")
+CAMERA_NAME = "camera_3p"
 
 
 async def _eventually(predicate, timeout_s=15):
@@ -83,6 +86,10 @@ async def test_ros_demo_contract_and_skills(monkeypatch):
         await _eventually(available, timeout_s=30)
         assert fleet.snapshot("arm_01", CAMERA_NAME).startswith(b"\xff\xd8")
         assert fleet.robots["arm_01"].joints
+        await _eventually(
+            lambda: {"cyan_block", "debris_living_room", "debris_desk"} <= set(fleet.entities),
+            timeout_s=15,
+        )
 
         observed = {}
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -171,3 +178,119 @@ async def test_ros_demo_contract_and_skills(monkeypatch):
             output, _ = await process.communicate()
         if output:
             print(output.decode(errors="replace"))
+
+
+async def test_ros_dynamic_discovery_arbitrary_robot_and_entities(monkeypatch):
+    import time
+    from array import array
+
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("rharness_interfaces.action")
+    from geometry_msgs.msg import TransformStamped
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+    from sensor_msgs.msg import Image
+    from std_msgs.msg import String
+    from tf2_msgs.msg import TFMessage
+
+    from rharness.ros import ENTITIES_TOPIC
+
+    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    monkeypatch.setenv("ROS_DOMAIN_ID", "81")
+    robot_id = "custom_bot_9"
+    camera = "wrist_cam"
+    rclpy.init()
+    pub_node = rclpy.create_node("rharness_custom_bot_pub")
+    executor = SingleThreadedExecutor()
+    executor.add_node(pub_node)
+    latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    manifest_pub = pub_node.create_publisher(String, f"/{robot_id}/s1_manifest", latched)
+    image_pub = pub_node.create_publisher(
+        Image, f"/{robot_id}/{camera}/image_raw", qos_profile_sensor_data
+    )
+    tf_pub = pub_node.create_publisher(TFMessage, "/tf", 10)
+    entities_pub = pub_node.create_publisher(String, ENTITIES_TOPIC, 10)
+
+    def publish_all():
+        payload = {
+            "id": robot_id,
+            "policy": "external_ur",
+            "mode": "autonomous",
+            "hardware": "UR5e",
+            "cameras": [camera],
+            "skills": [
+                {
+                    "name": "pick",
+                    "description": "Pick an item.",
+                    "params_schema": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
+                    },
+                    "zones": ["cell_x"],
+                }
+            ],
+            "heartbeat_unix_s": time.time(),
+            "status": "ready",
+            "occupied_zones": ["cell_x"],
+        }
+        manifest_pub.publish(String(data=json.dumps(payload)))
+        image = Image(
+            height=2,
+            width=2,
+            encoding="rgb8",
+            step=6,
+            data=array("B", [20, 180, 240] * 4),
+        )
+        image_pub.publish(image)
+        tf = TransformStamped()
+        tf.header.frame_id = "world"
+        tf.child_frame_id = f"{robot_id}/base_link"
+        tf.transform.translation.x = 1.5
+        tf.transform.translation.y = -0.5
+        tf.transform.rotation.w = 1.0
+        tf_pub.publish(TFMessage(transforms=[tf]))
+        entities = [
+            {
+                "id": "crate_1",
+                "kind": "crate",
+                "label": "Inbound crate",
+                "zone": "cell_x",
+                "pose": [1.5, -0.5, 0.0],
+                "held_by": None,
+                "attributes": {"ready": True},
+            }
+        ]
+        entities_pub.publish(String(data=json.dumps(entities)))
+
+    timer = pub_node.create_timer(0.1, publish_all)
+    publish_all()
+    backend = RosBackend(discovery_period_s=0.1)
+    fleet = Fleet(backend)
+    try:
+        await fleet.start()
+
+        def discovered():
+            executor.spin_once(timeout_sec=0)
+            robot = fleet.robots.get(robot_id)
+            return (
+                robot is not None
+                and robot.online
+                and robot.manifest.hardware == "UR5e"
+                and robot.occupied_zones == frozenset({"cell_x"})
+                and bool(robot.pose)
+                and camera in robot.frames
+                and "crate_1" in fleet.entities
+            )
+
+        await _eventually(discovered, timeout_s=20)
+        robot = fleet.robots[robot_id]
+        assert robot.pose == pytest.approx([1.5, -0.5, 0.0])
+        assert fleet.snapshot(robot_id, camera).startswith(b"\xff\xd8")
+        assert fleet.entities["crate_1"].kind == "crate"
+    finally:
+        await fleet.close()
+        pub_node.destroy_timer(timer)
+        executor.shutdown()
+        pub_node.destroy_node()
+        rclpy.try_shutdown()

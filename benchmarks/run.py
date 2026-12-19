@@ -12,12 +12,13 @@ from random import Random
 from time import monotonic
 
 from benchmarks.clients import MODELS, invoke
+from benchmarks.report import distances
 from benchmarks.server import serve_mcp
 from rharness.fleet import Fleet
 from rharness.mcp_server import create_mcp
 from rharness.relay import RelayBackend
 
-MODES = {"goal": "deliver_parcel", "plan": "dispatch_plan"}
+MODES = {"plan": "dispatch_plan"}
 LEVELS = ("brief", "guided", "detailed")
 
 
@@ -32,17 +33,13 @@ def instruction(mode: str, level: str) -> str:
     if level in ("guided", "detailed"):
         parts += [
             "Inspect the live robots and world first. Respect blocked pads.",
-            "Choose only the destination and let the fleet plan."
-            if mode == "goal"
-            else "Choose the carriers and an open shared station yourself. Submit one dependent plan.",
+            "Choose the carriers and an open shared station yourself. Submit one dependent plan.",
             "Minimize total straight-line carry distance. Wait for the whole mission.",
         ]
     if level == "detailed":
         parts += [
             "Use list_robots and get_world_state. Match station IDs to the advertised skill schemas.",
-            "Pass only the destination station ID."
-            if mode == "goal"
-            else "Compare feasible paths using station xyz. Each task needs id, robot, skill and params. "
+            "Compare feasible paths using station xyz. Each task needs id, robot, skill and params. "
             "Use source and target IDs. Each next task must depend on the preceding task ID via depends_on.",
             "Keep the run ID and cursor. Use wait_for_event(after=cursor), advancing after each wake "
             "until that run ends. Do not dispatch twice. Check succeeded, parcel.at at the destination, "
@@ -75,7 +72,7 @@ class TrialFleet(Fleet):
 @asynccontextmanager
 async def endpoint(fleet: Fleet, mode: str):
     # MCP only. The dashboard and REST route preview must not be available to the planner.
-    async with serve_mcp(create_mcp(fleet, control=mode), on_shutdown=fleet.begin_shutdown) as url:
+    async with serve_mcp(create_mcp(fleet), on_shutdown=fleet.begin_shutdown) as url:
         yield url
 
 
@@ -123,7 +120,8 @@ async def trial(args, seed, block, mode, level, dest):
     await fleet.start()
     try:
         if block:
-            await backend.pad(backend.telemetry()["relay"]["route"][0]["target"], True)
+            costs = distances(backend.telemetry()["relay"])
+            await backend.pad(min(costs, key=lambda pad: (costs[pad], pad)), True)
         initial = backend.telemetry()["relay"]
         prompt = instruction(mode, level)
         async with endpoint(fleet, mode) as url:

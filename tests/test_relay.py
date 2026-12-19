@@ -3,8 +3,8 @@
 from math import dist
 
 import pytest
+from relay_route import arms_at, route
 
-from rharness.delivery import DeliveryGraph
 from rharness.relay_scene import RelayScene
 
 
@@ -18,12 +18,9 @@ def test_round_trips_change_roles_and_avoid_blocked_pads():
         scene = RelayScene(seed)
         src = scene.location()
         for dest in (scene.destination, src):
-            graph = DeliveryGraph(
-                scene.stations.values(), scene.manifests().values(), scene.blocked
-            )
-            legs = graph.route(scene.location(), dest)
+            legs = route(scene, scene.location(), dest, scene.blocked)
             assert len(legs) == 2 and legs[0].robot != legs[1].robot
-            assert graph.reach[legs[0].source].isdisjoint(graph.reach[dest])
+            assert arms_at(scene, legs[0].source).isdisjoint(arms_at(scene, dest))
             first_arms.add(legs[0].robot)
             pad = legs[0].target
             handoffs.add(pad)
@@ -52,8 +49,7 @@ def test_round_trips_change_roles_and_avoid_blocked_pads():
 
 def test_no_false_success_if_suction_is_lost_or_source_changes():
     scene = RelayScene(42)
-    graph = DeliveryGraph(scene.stations.values(), scene.manifests().values(), set())
-    first, second = graph.route(scene.location(), scene.destination)
+    first, second = route(scene, scene.location(), scene.destination)
     with pytest.raises(ValueError, match="source"):
         next(transfer(scene, second))
     scene.style(scene.destination, {first.target})
@@ -74,8 +70,7 @@ def test_no_false_success_if_suction_is_lost_or_source_changes():
 
 def test_mid_transfer_stop_prevents_new_motion_over_a_stranded_tool():
     scene = RelayScene(88)
-    graph = DeliveryGraph(scene.stations.values(), scene.manifests().values(), set())
-    first, second = graph.route(scene.location(), scene.destination)
+    first, second = route(scene, scene.location(), scene.destination)
     for _, phase in transfer(scene, first):
         if phase == "Checking release":
             scene.stop(first.robot)
@@ -104,8 +99,7 @@ def test_motion_accepts_a_renamed_reordered_workcell(tmp_path, monkeypatch):
     config.write_text(json.dumps(spec))
     monkeypatch.setattr(cell_model, "ASSETS", assets)
     scene = RelayScene(5)
-    graph = DeliveryGraph(scene.stations.values(), scene.manifests().values(), set())
-    legs = graph.route(scene.location(), scene.destination)
+    legs = route(scene, scene.location(), scene.destination)
     assert {leg.robot for leg in legs} == {"scara_0", "scara_1"}
     for leg in legs:
         assert list(transfer(scene, leg))[-1][0] == 1

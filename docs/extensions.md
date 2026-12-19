@@ -1,44 +1,52 @@
 # Extension points
 
-## Apartment policy
+## Add a robot over ROS 2
 
-A policy pairs one registered manifest with a synchronous iterator. Its steps run on the scene worker. Yield a progress fraction and a short status at each step. Verify the task before yielding a final fraction of 1.0. Raise `ValueError` for a controlled failure. Unexpected exceptions cause quarantine because the scheduler cannot confirm the stop.
+Publish these interfaces on the shared `ROS_DOMAIN_ID`:
 
-This example wraps the included arm policy with a new model ID and an observation step. The same plan and client work without changes.
+1. `/<id>/s1_manifest` (`std_msgs/msg/String`, transient-local): JSON matching `Manifest` (`id`, `hardware`, `policy`, `mode`, `skills`, `cameras`) plus `heartbeat_unix_s`, `status` (`ready` | `busy`), and optional `occupied_zones` (`list[str]`).
+2. `/<id>/execute_skill` (`rharness_interfaces/action/ExecuteSkill`): validate skill/params, execute, obey cooperative cancel, return terminal `Result`.
+3. `/<id>/joint_states` (`sensor_msgs/msg/JointState`).
+4. `/<id>/<camera>/image_raw` (`sensor_msgs/msg/Image`, `rgb8`) for each camera listed in `manifest.cameras`.
+5. `/tf`: `world` → `<id>/base_link`.
+6. Optional `/rharness/entities` (`std_msgs/msg/String`): JSON array of `Entity` dicts.
+
+`RosBackend` scans `/<id>/s1_manifest` periodically and attaches any valid robot ID and hardware string automatically (pass `allowed_robots` / `allowed_hardware` only if you want to restrict discovery).
+
+## Add a Python backend (single or multi-backend)
+
+Implement the `Backend` protocol in [rharness/contracts.py](../rharness/contracts.py):
+- `async start(fleet)` — call `fleet.register(manifest)`, `fleet.observe(robot, pose=..., joints=..., occupied_zones=...)`, `fleet.frame(robot, camera, jpeg)`, `fleet.set_entities(entities, namespace=...)`, and `fleet.change(message)`.
+- `async close()` — release resources cleanly.
+- `async execute(robot, skill, params, timeout_s, feedback, cancel) -> Result` — return only when stopped; raise `StopUnconfirmed` if the stop cannot be confirmed.
+
+Optional hooks:
+- `validate_plan(tasks)` — synchronous, side-effect-free validation in topological order.
+- `task_zones(spec, contract)` — return a subset of `contract.possible_zones()` for dynamic geometry checks.
+- `blocked_zones()` — return zones currently blocked by external sensors or rules.
+- `check_revision(expected_revision)` / `on_dispatch(tasks)` — enforce optimistic concurrency revisions.
+- `world_view(fleet)` / `telemetry()` — backend-specific read-only views.
+
+Combine multiple backends in one `Fleet`:
 
 ```python
-import uvicorn
-
-from rharness.api import create_app
 from rharness.fleet import Fleet
-from rharness.sim import ARM, MANIFESTS, Policy, SimBackend
 
-
-def check_then_sort(scene, skill, params):
-    _, joints = scene.observe(ARM)
-    if not joints:
-        raise ValueError("No joint telemetry")
-    yield 0.0, "Joint telemetry received"
-    yield from scene.plan(ARM, skill, params)
-
-
-manifest = MANIFESTS[ARM].model_copy(update={"policy": "Checked IK"})
-backend = SimBackend(policies=(Policy(manifest, check_then_sort),))
-uvicorn.run(create_app(Fleet(backend)), host="127.0.0.1", port=8000)
+fleet = Fleet([backend_a, backend_b])
 ```
 
-The apartment adapter supplies a scene with exactly two bodies. Keep each step short so the other robot can advance. An out-of-process policy can use the ROS action instead. Long blocking work on the scene thread can delay both robots.
+Or repeat `--backend` on the CLI (for example `python -m rharness --backend sim --backend ros`). `interactive` runs isolated and cannot be combined with other backends.
 
-## New transport
+`CompositeBackend` enforces exclusive robot-ID ownership, merges entities and `blocked_zones`, partitions `validate_plan` slices in topological order per backend, and enforces shared-zone exclusion and quarantine across all backends.
 
-Implement the [Backend protocol](../rharness/contracts.py) and pass it to `Fleet`. On the asyncio thread, register a validated manifest at startup and on each heartbeat, report poses and joints with `observe`, publish camera JPEGs with `frame`, and signal material changes with `change`. In a threaded adapter, schedule those calls with `loop.call_soon_threadsafe`.
+## Swap an apartment policy
 
-For shared physical state, a backend can implement a synchronous `validate_plan(tasks)` check. The scheduler passes schema-checked tasks in dependency order immediately before accepting a mission. Raise `ValueError` to reject the whole plan. Keep this check local and free of side effects. The relay uses it to validate a continuous path for a single parcel.
+Pass `Policy(manifest, generator_fn)` tuples to `SimBackend(policies=(...,))`. Yield `(progress, status)` steps on the scene thread and end with `(1.0, summary)` only after verification. Raise `ValueError` for a controlled failure; unexpected exceptions quarantine the robot.
 
-Each action receives a feedback callback and a cooperative cancellation event. A terminal `Result` means the robot has stopped. Raise `StopUnconfirmed` on unknown delivery or an uncertain stop. The fleet holds the robot and zones while cancelling. The default heartbeat threshold is three seconds and the CLI cancellation grace period is four seconds. These use monotonic host time independently of the simulation clock.
+## Quarantine recovery
 
-The fleet accepts arbitrary robot IDs consistent with the name schema. The supplied ROS demo bridge limits discovery to the two simulated IDs and checks for a fresh MuJoCo manifest. Each ROS action server independently validates the skill and checks its own reservations.
+An unconfirmed stop latches the robot and its zones in `fleet.quarantine`. Only the operator may clear it after confirming the robot has stopped:
+- HTTP: `POST /api/robots/<id>/quarantine/clear`
+- Python: `fleet.clear_quarantine(robot, reason="...")`
 
-## Events and verification
-
-The telemetry revision changes with progress and observations. The agent cursor advances only for wake-worthy events. If the event window has rolled over, reconcile from the returned world state. Images travel separately from summaries. The local simulator captures a final JPEG after action verification. Across ROS, a result can carry an image URI. If absent, the harness preserves the latest received camera frame, which can lag the result.
+Quarantine clearance is intentionally excluded from MCP tools.

@@ -13,7 +13,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .contracts import Plan
 from .fleet import Fleet
-from .mcp_server import Control, create_mcp
+from .mcp_server import create_mcp
 
 
 def _same_origin(request: Request | WebSocket) -> bool:
@@ -24,10 +24,8 @@ def _same_origin(request: Request | WebSocket) -> bool:
     return origin == f"{scheme}://{request.headers.get('host')}"
 
 
-def create_app(
-    fleet: Fleet, web_root: Path | None = None, *, mcp_control: Control = "all"
-) -> FastAPI:
-    mcp = create_mcp(fleet, control=mcp_control)
+def create_app(fleet: Fleet, web_root: Path | None = None) -> FastAPI:
+    mcp = create_mcp(fleet)
     transport = mcp.streamable_http_app()
     controls = asyncio.Lock()
 
@@ -133,6 +131,11 @@ def create_app(
     @app.post("/api/plans")
     async def dispatch(plan: Plan):
         return fleet.dispatch(plan).view()
+
+    @app.post("/api/robots/{robot}/quarantine/clear")
+    async def clear_quarantine(robot: str):
+        fleet.clear_quarantine(robot)
+        return {"robot": robot, "quarantine": fleet.quarantine}
 
     @app.post("/api/runs/{run_id}/tasks/{task_id}/cancel")
     async def cancel_task(run_id: str, task_id: str):
