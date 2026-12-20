@@ -295,7 +295,10 @@ class Run:
             return "running"
         if states & {"failed", "timed_out"}:
             return "failed"
-        return "cancelled" if "cancelled" in states else "succeeded"
+        if "cancelled" in states:
+            return "cancelled"
+        # Here a blocked task's prerequisite failed in another run: this run did not finish.
+        return "failed" if "blocked" in states else "succeeded"
 
     @property
     def finished_seq(self) -> int:
@@ -499,7 +502,7 @@ class Fleet(Board):
             validate_plan([job.spec for job in jobs.values()])
         if check_revision := getattr(self.backend, "check_revision", None):
             check_revision(expected_revision)
-        elif expected_revision is not None and expected_revision != self.revision:
+        elif expected_revision is not None and expected_revision != self.world_revision:
             raise ValueError("Stale revision, observe before acting")
         return plan, jobs, warnings
 
@@ -708,7 +711,7 @@ class Fleet(Board):
             blocked = frozenset(self.blocked_zones())
             if blocked != self._last_blocked:
                 self._last_blocked = blocked
-                self.changed()
+                self.changed(world=True)
             for job in self._jobs():
                 if job.status == "running":
                     if not self.robots[job.spec.robot].online:
@@ -752,8 +755,9 @@ class Fleet(Board):
     def summary(self) -> dict:
         state = self.state()
         state.pop("events")
-        state.pop("revision")
         state.pop("agent")
+        # Agents compare against the planning revision, not the display counter.
+        state["revision"] = self.world_revision
         active = [run for run in self.runs.values() if run.status == "running"]
         state["runs"] = [run.view() for run in (*active, *self._completed_runs()[-3:])]
         for robot in state["robots"]:

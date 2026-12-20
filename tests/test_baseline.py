@@ -30,6 +30,20 @@ def without_titles(value):
     return value
 
 
+def assert_only_adds_optional_fields(current, baseline):
+    """Recorded fields keep their schema and new ones are optional, so recorded calls still validate."""
+    objects = [(baseline, current)]
+    objects += [(old, current["$defs"][name]) for name, old in baseline.get("$defs", {}).items()]
+    for old, new in objects:
+        old_props, new_props = old.get("properties", {}), new.get("properties", {})
+        assert {key: new_props.get(key) for key in old_props} == old_props
+        assert new.get("required") == old.get("required")
+        rest = {key: value for key, value in new.items() if key not in ("properties", "$defs")}
+        assert rest == {
+            key: value for key, value in old.items() if key not in ("properties", "$defs")
+        }
+
+
 async def test_planning_tools_match_the_original_plan_condition():
     server = create_mcp(Fleet(RelayBackend()))
     tools = {
@@ -45,19 +59,17 @@ async def test_planning_tools_match_the_original_plan_condition():
     assert "validate_plan" in tools
     for name in BASELINE["tool_modes"]["plan"]:
         baseline = BASELINE["tools"][name]
-        if name in ("get_world_state", "dispatch_plan"):
-            # Unified MCP surface adds optional expected_revision and richer world state.
-            assert name in tools
-            continue
-        assert tools[name] == {
-            "description": baseline["description"],
-            "input": baseline["input"],
-            "output": baseline["output"],
-        } or tools[name] == {
-            "description": baseline["description"],
-            "input": without_titles(baseline["input"]),
-            "output": without_titles(baseline["output"]),
-        }
+        if name == "get_world_state":
+            # Same call and result type. Only the description changed: the world state got richer.
+            assert tools[name]["input"] == baseline["input"]
+            assert tools[name]["output"] == baseline["output"]
+        elif name == "dispatch_plan":
+            # Adds optional expected_revision, priority and after_tasks. A recorded plan is still valid.
+            assert tools[name]["description"] == baseline["description"]
+            assert tools[name]["output"] == baseline["output"]
+            assert_only_adds_optional_fields(tools[name]["input"], baseline["input"])
+        else:
+            assert tools[name] == {key: baseline[key] for key in ("description", "input", "output")}
     assert {
         "validate_plan",
         "dispatch_plan",
@@ -68,14 +80,19 @@ async def test_planning_tools_match_the_original_plan_condition():
     } <= set(tools)
 
 
-def test_original_prompts_and_schedule():
+def test_original_prompts_and_schedule(monkeypatch):
+    # Goal prompts named deliver_parcel and had goal-only wording; that mode was removed in 3f5856c.
     for key, prompt in BASELINE["prompts"].items():
         mode, level = key.split("/")
         if mode == "plan":
             assert instruction(mode, level) == prompt
-    cases = schedule(20261215, 4)
-    assert cases == schedule(20261215, 4)
-    assert len(cases) == len(set(cases)) == 12
+    # Today's plan-only schedule runs exactly the recorded plan cases: layout, blocked pad and level.
+    recorded_plan = [tuple(case) for case in BASELINE["schedule"] if case[2] == "plan"]
+    assert sorted(schedule(20261215, 4)) == sorted(recorded_plan)
+    # With both original modes, seeding, blocking and shuffling reproduce the recorded order.
+    # Dropping goal mode shortens the shuffled list, which is the only reason the order differs.
+    monkeypatch.setattr("benchmarks.run.MODES", {"goal": "deliver_parcel", "plan": "dispatch_plan"})
+    assert [list(case) for case in schedule(20261215, 4)] == BASELINE["schedule"]
 
 
 @pytest.mark.parametrize("seed", [int(s) for s in BASELINE["layouts"]])

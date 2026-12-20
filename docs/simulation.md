@@ -21,11 +21,13 @@ A successful transfer requires no active grip, parcel speed ≤ 0.01 m/s, footpr
 
 Run `make apartment`. The apartment exposes `arm_01` (`sort_blocks`) and `vacuum_01` (`vacuum_room`), two 512 × 320 cameras, `occupied_zones`, and `entities` for the three blocks (`cyan_block`, `amber_block`, `red_block`) and both debris zones (`debris_living_room`, `debris_desk`).
 
-| Robot | Skill | Nominal duration (1×) | Completion check |
+| Robot | Skill | Motion time (1×) | Completion check |
 | --- | --- | ---: | --- |
 | `arm_01` | `sort_blocks` | 13 s | All three blocks rest inside matching targets. |
 | `vacuum_01` | `vacuum_room` (`living_room`) | 11.2 s | All 27 dirt markers cleared and full grid swept. |
 | `vacuum_01` | `vacuum_room` (`desk`) | 6.4 s | All 15 dirt markers cleared, full grid swept, vacuum clear of desk. |
+
+`list_robots` advertises one `nominal_duration_s` per skill: 13 s for `sort_blocks` and 10 s for `vacuum_room` in either room.
 
 Operator controls:
 - **Reset scene:** `POST /api/sim/reset` (idle, autonomous, unquarantined only).

@@ -20,7 +20,7 @@ The default workcell runs in MuJoCo with a live camera, a React console and a si
 
 Start your robot node on the same `ROS_DOMAIN_ID` publishing:
 
-1. `/<id>/s1_manifest` (`std_msgs/msg/String`, transient-local): JSON `Manifest` with matching `id`, `hardware`, `policy`, `mode`, `skills`, `cameras`, `heartbeat_unix_s`, `status` (`ready` or `busy`), and optional `occupied_zones`.
+1. `/<id>/s1_manifest` (`std_msgs/msg/String`, transient-local): JSON `Manifest` (`id` matching the topic, `hardware`, `policy`, `mode`, `skills`, `cameras`) plus three envelope fields: `heartbeat_unix_s` (manifests more than 10 s old are ignored), `status` (`ready` or `busy`, checked but not used for scheduling) and optional `occupied_zones`.
 2. `/<id>/execute_skill` (`rharness_interfaces/action/ExecuteSkill`): validate skill/params, execute, honor cancel, return terminal `Result`.
 3. `/<id>/joint_states` (`sensor_msgs/msg/JointState`).
 4. `/<id>/<camera>/image_raw` (`sensor_msgs/msg/Image`, `rgb8`) for each camera declared in `manifest.cameras`.
@@ -80,7 +80,7 @@ On macOS, MuJoCo uses offscreen Apple CGL on the scene worker. Avoid Linux EGL s
 
 Core tools:
 - `list_robots()` — live manifests, closed skill schemas, cameras, `occupied_zones`.
-- `get_world_state()` — shared `entities`, robots, locks, `blocked_zones`, quarantine, runs, cursor and revision.
+- `get_world_state()` — shared `entities`, robots, locks, `blocked_zones`, quarantine, runs, cursor and the planning `revision` to pass back as `expected_revision`.
 - `validate_plan(plan, expected_revision?)` — side-effect-free whole-plan check.
 - `dispatch_plan(plan, expected_revision?)` — atomic DAG enqueue.
 - `dispatch_skill(robot, skill, params, timeout_s?, expected_revision?, wait?)` — single skill call (supports stepped closed-loop control with `expected_revision` and `wait=true`).
@@ -115,12 +115,12 @@ Use one server on a trusted workstation. The CLI binds to loopback without authe
 make check
 ```
 
-Runs React component tests, `ruff check`, `ruff format --check`, and `pytest --cov=rharness`, including machine-checked proofs:
-- `tests/test_proof_no_planner.py` — no `deliver_parcel`, `route` or `/api/demo`; `Fleet.validate()` is pure and matches `Fleet.dispatch()`.
-- `tests/test_proof_relay_validation.py` — Z3 SMT + exhaustive checks on `validate_relay_chain`.
-- `tests/test_proof_scheduler.py` — Z3 SMT inductive proof + exhaustive check of `can_admit_job` (single active task, mutual zone exclusion across active + persistent occupancy + teleop + quarantine, dependency soundness, quarantine latch, sensor blocks, self-evacuation liveness, `check_desk` subsumption, task `priority`, and cross-run `after_tasks` dependencies).
-- `tests/test_proof_multibackend.py` — Z3 + runtime proofs for `CompositeBackend` exclusive ownership, cross-backend zone exclusion and topological slice validation.
-- `tests/test_interlock.py` & `tests/test_motion_proof.py` — finite induction for `check_desk` and Z3 real-arithmetic bounds for `waypoint`.
+Runs React component tests, `ruff check`, `ruff format --check`, and `pytest --cov=rharness`, including formal and exhaustive checks. Most Z3 checks prove properties of small models written in the tests; the exhaustive checks run the production functions over bounded domains:
+- `tests/test_proof_no_planner.py` — no `deliver_parcel` tool, relay `route` field or `/api/demo`; on six representative plans plus stale-revision, teleop and quarantine cases, `Fleet.validate()` leaves state untouched and agrees with `Fleet.dispatch()`.
+- `tests/test_proof_relay_validation.py` — a Z3 model of the relay chain guard (4 stations, 2 legs) and the production `validate_relay_chain` enumerated over 3 stations and 2 legs.
+- `tests/test_proof_scheduler.py` — a Z3 inductive proof over a two-robot, one-zone model of admission (single active task, mutual zone exclusion across active, persistent, teleop and quarantine holders, dependency soundness, quarantine latch, sensor blocks, self-evacuation liveness, `check_desk` subsumption, task `priority` and cross-run `after_tasks`), plus the production `can_admit_job` checked on all 512 boolean input combinations and a runtime priority and `after_tasks` scenario.
+- `tests/test_proof_multibackend.py` — runtime tests of `CompositeBackend` exclusive ownership, cross-backend zone exclusion and per-backend slice validation, with a small Z3 ownership model.
+- `tests/test_interlock.py` & `tests/test_motion_proof.py` — finite induction over the production `check_desk`, and Z3 real-arithmetic bounds on the production `waypoint`.
 
 Run `make packaging-check` to build and smoke-test the installable wheel outside the checkout.
 

@@ -6,7 +6,7 @@ description: Coordinate robots through the rharness MCP server. The agent plans;
 ## Workflow
 
 1. Call `list_robots` to inspect online robots, modes, cameras, `occupied_zones` and closed skill schemas (`effect`, `nominal_duration_s`, `preconditions`, `postconditions`).
-2. Call `get_world_state` to read shared `entities`, `locks`, `blocked_zones`, `quarantine`, active/recent runs, `cursor` and `revision` (when present). Call `get_snapshot` or `read_sensor` when visual or external sensor evidence is needed.
+2. Call `get_world_state` to read shared `entities`, `locks`, `blocked_zones`, `quarantine`, active/recent runs, `cursor` and `revision`. The `revision` changes when robots, entities, zones, runs or safety state change, not when you read or a robot reports motion. Call `get_snapshot` or `read_sensor` when visual or external sensor evidence is needed.
 3. Build a declarative task DAG (`Plan` with `goal` and `tasks`). Assign each task an `id`, `robot`, `skill`, schema-valid `params`, optional `timeout_s`, `priority` (`-100..100`), `depends_on`, and cross-run `after_tasks` (`{run_id, task_id}`). Run independent tasks on different robots in parallel. Never supply zone locks or invent skills.
 4. Call `validate_plan(plan, expected_revision?)` first. Fix any reported `error` and review `warnings` (such as currently occupied or blocked zones) before dispatching.
 5. Submit with `dispatch_plan(plan, expected_revision?)`, or for a single skill call `dispatch_skill(robot, skill, params, timeout_s?, expected_revision?, wait?)`. On revision-guarded workcells, always pass the latest `expected_revision` and `wait=true`.
