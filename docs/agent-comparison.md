@@ -1,6 +1,6 @@
 # Who chooses the handoff pad?
 
-> **Historical.** These trials ran on 15 December 2026, before commit 3f5856c removed server-side planning. Goal mode (`deliver_parcel`), the fleet's route planner and the route preview no longer exist; the agent now chooses every handoff. The results stay as a record of that design change, and only the plan-mode condition can be rerun on current code.
+> **Historical.** These trials ran on 15 December 2026, before commit 3f5856c removed server-side planning. Goal mode (`deliver_parcel`), the fleet's route planner and the route preview no longer exist; the agent now chooses every handoff. The results stay as a record of that design change, and only the plan-mode condition can be rerun on current code. A rerun gets the same 12 plan cases (layout, blocked pad and prompt level) in a different order, because the goal cases are no longer shuffled in; [`tests/test_baseline.py`](../tests/test_baseline.py) checks both against the recorded schedule.
 
 On 15 December 2026, three command-line agents drove the simulated two-arm relay on an Apple M2 Pro. **All 72 primary deliveries succeeded.** The fleet chose the shortest open route in 36 of 36 goal dispatches. The agents did so in 30 of 36 plans. All six longer routes came from the brief prompt, which specified delivery and verification but left distance open.
 
