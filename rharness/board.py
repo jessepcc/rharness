@@ -41,14 +41,20 @@ class Board:
     def __init__(self) -> None:
         self.robots: dict[str, Robot] = {}
         self.events: deque[dict] = deque(maxlen=150)
+        # Display counter: any change, including motion telemetry, progress and tool logs.
         self.revision = 0
+        # Planning counter for expected_revision: robots, entities, zones, runs and safety
+        # state only, so an agent's own reads and a robot's motion do not make it stale.
+        self.world_revision = 0
         self.seq = 0
         self.cursor = 0
         self._entity_groups: dict[str, dict[str, Entity]] = {}
         self._updates = asyncio.Event()
         self._wakes = asyncio.Event()
 
-    def changed(self) -> None:
+    def changed(self, *, world: bool = False) -> None:
+        if world:
+            self.world_revision += 1
         self.revision += 1
         self._updates.set()
         self._updates = asyncio.Event()
@@ -72,7 +78,8 @@ class Board:
             self.cursor = self.seq
             self._wakes.set()
             self._wakes = asyncio.Event()
-        self.changed()
+        # A tool-call log entry records an agent's request; it does not change the world.
+        self.changed(world=kind != "tool")
 
     def change(self, message: str) -> None:
         self.emit("scene", message, wake=True)
@@ -112,7 +119,7 @@ class Board:
         group = {e.id: e for e in (Entity.model_validate(e.model_dump()) for e in entities)}
         if self._entity_groups.get(namespace) != group:
             self._entity_groups[namespace] = group
-            self.changed()
+            self.changed(world=True)
 
     def observe(
         self,
@@ -125,7 +132,7 @@ class Board:
         r = self.robots.get(robot)
         if not r:
             return
-        dirty = False
+        dirty = world = False
         if pose is not None and pose != r.pose and len(pose) == 3 and all(map(math.isfinite, pose)):
             r.pose = list(pose)
             dirty = True
@@ -138,9 +145,10 @@ class Board:
                 return
             if zones != r.occupied_zones:
                 r.occupied_zones = zones
-                dirty = True
+                dirty = world = True
         if dirty:
-            self.changed()
+            # Pose and joint telemetry refresh displays; only occupancy affects admission.
+            self.changed(world=world)
 
     def frame(self, robot: str, camera: str, jpeg: bytes) -> None:
         r = self.robots.get(robot)

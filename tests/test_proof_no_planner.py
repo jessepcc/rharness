@@ -125,6 +125,7 @@ async def test_validate_is_side_effect_free_and_matches_dispatch_admission():
             before = (
                 json.dumps(f_val.state(), sort_keys=True),
                 f_val.revision,
+                f_val.world_revision,
                 f_val.cursor,
                 len(f_val.runs),
                 len(f_val.events),
@@ -133,6 +134,7 @@ async def test_validate_is_side_effect_free_and_matches_dispatch_admission():
             after = (
                 json.dumps(f_val.state(), sort_keys=True),
                 f_val.revision,
+                f_val.world_revision,
                 f_val.cursor,
                 len(f_val.runs),
                 len(f_val.events),

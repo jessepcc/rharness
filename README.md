@@ -80,7 +80,7 @@ On macOS, MuJoCo uses offscreen Apple CGL on the scene worker. Avoid Linux EGL s
 
 Core tools:
 - `list_robots()` — live manifests, closed skill schemas, cameras, `occupied_zones`.
-- `get_world_state()` — shared `entities`, robots, locks, `blocked_zones`, quarantine, runs, cursor and revision.
+- `get_world_state()` — shared `entities`, robots, locks, `blocked_zones`, quarantine, runs, cursor and the planning `revision` to pass back as `expected_revision`.
 - `validate_plan(plan, expected_revision?)` — side-effect-free whole-plan check.
 - `dispatch_plan(plan, expected_revision?)` — atomic DAG enqueue.
 - `dispatch_skill(robot, skill, params, timeout_s?, expected_revision?, wait?)` — single skill call (supports stepped closed-loop control with `expected_revision` and `wait=true`).

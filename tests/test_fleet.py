@@ -2,11 +2,13 @@ import asyncio
 
 import pytest
 from apartment_plan import DEMO
+from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
 from rharness import fleet as scheduler
-from rharness.contracts import Plan, Result, Skill, StopUnconfirmed, Task
+from rharness.contracts import Plan, Result, Skill, StopUnconfirmed, Task, TaskRef
 from rharness.fleet import Fleet
+from rharness.mcp_server import create_mcp
 from rharness.sim import ARM, MANIFESTS, VACUUM
 
 
@@ -145,6 +147,80 @@ async def test_failure_blocks_only_descendants(fleet):
     assert run.jobs["living_room_clean"].status == "running"
     await fleet.backend.complete(VACUUM)
     assert run.status == "failed" and fleet.backend.calls.empty()
+
+
+async def test_run_blocked_by_a_failed_cross_run_prerequisite_reports_failed(fleet):
+    first = fleet.dispatch(single(ARM))
+    await fleet.backend.started()
+    later = Task(
+        id="later",
+        robot=VACUUM,
+        skill="vacuum_room",
+        params={"room": "living_room"},
+        after_tasks=[TaskRef(run_id=first.id, task_id="test")],
+    )
+    second = fleet.dispatch(Plan(goal="after", tasks=[later]))
+    await fleet.backend.complete(ARM, False)
+    assert first.status == "failed"
+    assert second.jobs["later"].status == "blocked"
+    # Nothing in the second run executed, so it must not read as succeeded.
+    assert second.status == "failed" and fleet.backend.calls.empty()
+
+
+async def test_cancelled_prerequisite_keeps_the_run_cancelled(fleet):
+    chain = Plan(
+        goal="chain",
+        tasks=[
+            Task(id="sort", robot=ARM, skill="sort_blocks"),
+            Task(
+                id="clean",
+                robot=VACUUM,
+                skill="vacuum_room",
+                params={"room": "desk"},
+                depends_on=["sort"],
+            ),
+        ],
+    )
+    run = fleet.dispatch(chain)
+    await fleet.backend.started()
+    fleet.cancel(run.id, "sort")
+    await fleet.backend.complete(ARM)
+    assert run.jobs["sort"].status == "cancelled"
+    assert run.jobs["clean"].status == "blocked"
+    assert run.status == "cancelled"
+
+
+async def test_agent_revision_ignores_reads_and_motion_but_not_world_changes(fleet):
+    server = create_mcp(fleet)
+
+    async def call(name, **arguments):
+        _, result = await server.call_tool(name, arguments)
+        return result
+
+    revision = (await call("get_world_state"))["revision"]
+    await call("list_robots")
+    fleet.observe(ARM, pose=[0.1, 0.2, 0.3], joints={"shoulder": 0.4})
+    plan = single(ARM).model_dump()
+    checked = await call("validate_plan", plan=plan, expected_revision=revision)
+    assert checked["valid"], checked["error"]
+    accepted = await call("dispatch_plan", plan=plan, expected_revision=revision)
+    await fleet.backend.started()
+
+    running = (await call("get_world_state"))["revision"]
+    assert running > revision
+    fleet.backend.pending[ARM][1](0.5, "Halfway")
+    assert (await call("get_world_state"))["revision"] == running
+
+    other = single(VACUUM, room="living_room").model_dump()
+    stale = await call("validate_plan", plan=other, expected_revision=revision)
+    assert not stale["valid"] and "Stale revision" in stale["error"]
+    with pytest.raises(ToolError, match="Stale revision"):
+        await call("dispatch_plan", plan=other, expected_revision=revision)
+    fleet.observe(VACUUM, occupied_zones=["living_room"])
+    assert (await call("get_world_state"))["revision"] > running
+
+    await fleet.backend.complete(ARM)
+    assert fleet.runs[accepted["run_id"]].status == "succeeded"
 
 
 async def test_cross_run_zone_gate_and_cancel_handshake(fleet):

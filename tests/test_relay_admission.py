@@ -3,10 +3,12 @@
 import asyncio
 
 import pytest
+from mcp.server.fastmcp.exceptions import ToolError
 from relay_route import route
 
 from rharness.contracts import Plan
 from rharness.fleet import Fleet
+from rharness.mcp_server import create_mcp
 from rharness.relay import RelayBackend
 
 
@@ -109,3 +111,44 @@ async def test_raw_plan_owns_the_parcel_until_arms_finish(relay_fleet, monkeypat
 
     await backend.shuffle(world["seed"])
     assert fleet.state()["relay"] == world
+
+
+async def test_world_revision_guards_relay_dispatch_over_mcp(relay_fleet):
+    fleet = relay_fleet
+    server = create_mcp(fleet)
+
+    async def call(name, **arguments):
+        _, result = await server.call_tool(name, arguments)
+        return result
+
+    revision = (await call("get_world_state"))["revision"]
+    # The idle sensor loop re-observes every arm twice a second. That is not a change.
+    await asyncio.sleep(1.2)
+    await call("list_robots")
+    assert (await call("get_world_state"))["revision"] == revision
+
+    plan = build_plan(fleet)
+    checked = await call("validate_plan", plan=plan, expected_revision=revision)
+    assert checked["valid"], checked["error"]
+
+    world = fleet.state()["relay"]
+    used = {task["params"]["target"] for task in plan["tasks"]}
+    spare = next(
+        s["id"] for s in world["stations"] if len(s["reachable_by"]) > 1 and s["id"] not in used
+    )
+    await fleet.backend.pad(spare, True)
+    stale = await call("validate_plan", plan=plan, expected_revision=revision)
+    assert not stale["valid"] and "Stale revision" in stale["error"]
+    with pytest.raises(ToolError, match="Stale revision"):
+        await call("dispatch_plan", plan=plan, expected_revision=revision)
+
+    fresh = (await call("get_world_state"))["revision"]
+    accepted = await call("dispatch_plan", plan=plan, expected_revision=fresh)
+    run = fleet.runs[accepted["run_id"]]
+
+    async def finished():
+        while run.status == "running":
+            await fleet.wait_for_update(fleet.revision)
+
+    await asyncio.wait_for(finished(), timeout=20)
+    assert run.status == "succeeded" and fleet.state()["relay"]["verified"]
