@@ -56,7 +56,7 @@ This schema expects a producer that already derives occupancy from its Wi-Fi mea
 
 ## Read observations from MCP
 
-Use `observe` to discover configured sources and their observation status. Use `read_sensor` with the source ID to retrieve an individual observation, including MCP image content for a fresh camera sample. Camera bytes are excluded from the bulk listing. The agent receives the sensor observation schema, and experiment ground truth stays in the evaluator.
+Call `get_world_state` to discover configured sources and their observation status in its `sensors` list. Use `read_sensor` with the source ID to retrieve an individual observation, including MCP image content for a fresh camera sample. Camera bytes are excluded from the bulk listing. The agent receives the sensor observation schema, and experiment ground truth stays in the evaluator.
 
 | Status | Meaning |
 | --- | --- |

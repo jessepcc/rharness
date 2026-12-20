@@ -37,7 +37,7 @@ fleet = Fleet([backend_a, backend_b])
 
 Or repeat `--backend` on the CLI (for example `python -m rharness --backend sim --backend ros`). `interactive` runs isolated and cannot be combined with other backends.
 
-`CompositeBackend` enforces exclusive robot-ID ownership, merges entities and `blocked_zones`, partitions `validate_plan` slices in topological order per backend, and enforces shared-zone exclusion and quarantine across all backends.
+`CompositeBackend` enforces exclusive robot-ID ownership, merges `blocked_zones` and partitions `validate_plan` slices in topological order per backend. `Fleet` merges every backend's entities and enforces shared-zone exclusion and quarantine across all of them.
 
 ## Swap an apartment policy
 

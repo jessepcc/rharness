@@ -21,7 +21,7 @@ The interactive profile uses the same MCP server as every other backend, with HT
 
 | Tool | Usage |
 | --- | --- |
-| `get_world_state()` | Reads `revision`, `cursor`, robots (pose, measured `xy`, `attached`, `parked`, `occupied_zones`), static `desk` entity, `sensors`, `locks`, `blocked_zones`, `last_run` and `quarantine`. |
+| `get_world_state()` | Reads `revision`, `cursor`, robots (pose, measured `xy`, `attached`, `parked`, `occupied_zones`), static `desk` entity, `sensors`, `max_steps`, `locks`, `blocked_zones`, `last_run` and `quarantine`. |
 | `validate_plan(plan, expected_revision)` | Dry-run validation against workspace bounds, single-action cap, revision and quarantine. |
 | `dispatch_skill(robot, skill, params, expected_revision=..., wait=true)` | Executes one bounded kinematic step (≤ 20 ticks, 2 cm/tick arm, 5 cm/tick vacuum) and returns `{run_id, task_id, cursor, status, message, feedback, world}`. |
 | `get_snapshot(robot)` | Captures a fresh JPEG from the robot camera. |
@@ -37,4 +37,4 @@ Always check `status` and `feedback.reached` after each step. Any configured `wi
 .venv/bin/python -m benchmarks.interactive --out benchmark-results/desk-replay
 ```
 
-Historical model-free trial data lives in [desk-trials.json](desk-trials.json).
+Historical model-free trial data lives in [desk-trials.json](desk-trials.json). It was recorded with the earlier `observe` and `act` tools, before commit 3f5856c moved this profile onto the shared MCP surface. Rerun `benchmarks.interactive` for results from the current interface.
