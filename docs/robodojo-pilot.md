@@ -74,3 +74,5 @@ The biggest gap is stacking. [Zhang et al.](https://arxiv.org/pdf/2609.24170) us
 1. Isolate clearance. Run a controlled diagnostic with identical geometry and button counts, independently varying each arm's retreat. Log contacts, measured joint positions and switch travel.
 2. For stacking, allow a new camera observation after each placement. Measure grasp retention, regrasp attempts and final stability under the same total time budget.
 3. Test planning latency separately. Give all clients the same longer deadline, then use new layouts to measure how often they act and how often they succeed after acting.
+
+Since then, the [closed-loop study](robodojo-feedback.md) ran item 2, but it removed the deadline instead of holding the time budget fixed, so it measures both changes together. The [max-effort replays](robodojo-max.md#what-a-longer-planning-window-changed) gave two models 900 seconds on one saved scene per task. Item 1 and the full version of item 3 have not been run.

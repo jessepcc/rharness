@@ -61,7 +61,7 @@ After the one-frame check, pass `--closed-loop` to give the agent fresh images a
 .venv/bin/python -m benchmarks.dojo.summary evidence/feedback evidence/feedback.csv
 ```
 
-The original experiment remains the default when the flag is omitted. Keep the two modes in separate output directories. Install the matching [deploy adapter](../benchmarks/dojo/deploy.py) even if you already have the pilot version. The policy server announces the mode at reset.
+The summary writes one row per closed-loop episode. It does not pair them with the original trials. The original experiment remains the default when the flag is omitted. Keep the two modes in separate output directories. Install the matching [deploy adapter](../benchmarks/dojo/deploy.py) even if you already have the pilot version. The policy server announces the mode at reset.
 
 - **Observe and act.** A fresh agent session calls `observe` to see three RGB views, the enlarged head image, instructions and robot state. The [MCP tools](../benchmarks/dojo/feedback.py) accept one `act(revision, step)` at a time. Each action returns a motion receipt and updated images. If the simulator is still moving, `observe` waits for the pending result. A stale revision cannot move the arm again.
 - **Recovery.** The planner can change its target, switch arms, open and park a gripper with `home`, or try a new grasp. An unreachable target returns an error with unchanged images and consumes one choice but zero commands. A completed pick records the commanded grasp depth. Only the camera views let the agent check whether the block moved. The centered controller refines a target in the image used to choose it. Its refinement algorithm and the direct controller's projection are unchanged.

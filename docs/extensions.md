@@ -49,4 +49,4 @@ An unconfirmed stop latches the robot and its zones in `fleet.quarantine`. Only 
 - HTTP: `POST /api/robots/<id>/quarantine/clear`
 - Python: `fleet.clear_quarantine(robot, reason="...")`
 
-Quarantine clearance is intentionally excluded from MCP tools.
+Quarantine clearance is intentionally excluded from MCP tools. The HTTP endpoint has no authentication, so this separates the agent's tools from the operator's controls without enforcing it against local processes.
