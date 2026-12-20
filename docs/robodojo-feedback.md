@@ -103,3 +103,28 @@ Both modes allow 32 skill choices and 550 simulator commands per episode. An unr
 - RoboDojo ended 19 successful episodes before the final motion finished its planned waypoints. A shortened return can leave a joint error in the final receipt. We retained the last receipt and used the independent simulator success flag for the outcome.
 - An earlier Sonnet session was interrupted at the operator's request after six actions. It has no judge result and was excluded. Sonnet restarted from the initial scene in a fresh session. The Mac later ran low on power after Gemini’s second direct trial. We released the T4, then restored the two judge records using RoboDojo’s resume manifest. We checked the six recording hashes and started on layout 2. No physical robots were involved.
 - A later Colab session disappeared before we could save two Opus results. For centered layout 1 the Mac held a terminal observation after 226 commands. For layout 2 the connection failed after five actions and 92 commands. Neither trace had a saved judge record. The terminal observation alone cannot establish the score. We archived both, restored the judge record and three recordings for layout 0, then launched fresh clients for layouts 1 and 2. We saved the judge and recordings between layouts for the remaining trials.
+
+## The data file
+
+[robodojo-feedback.csv](robodojo-feedback.csv) has one row per pair. The `open_*` columns describe the original one-plan trial, and the `closed_*` columns the closed-loop trial on the same layout, client, model, effort and controller.
+
+| Column | Meaning |
+| --- | --- |
+| `key` | Closed-loop run ID: `fb` followed by the original run ID. |
+| `baseline` | Original run ID. `rd…` runs are in [robodojo-pilot.csv](robodojo-pilot.csv) and `mx…` runs in [robodojo-max.csv](robodojo-max.csv). |
+| `layout`, `policy` | Seed-0 layout (0, 1 or 2) and controller (`direct` or `centered`). |
+| `agent`, `model`, `effort` | Client (`codex`, `claude`, or `agy` for Antigravity), requested model and effort. |
+| `open_score`, `closed_score` | Judge score from 0 to 100. |
+| `open_success`, `closed_success` | Simulator success flag, 1 or 0. |
+| `open_error`, `closed_error` | `timeout` when an original trial hit 83 seconds, or the client error in a closed-loop session. Blank otherwise. |
+| `open_client_s` | Original client time from startup to exit, before any motion. |
+| `closed_session_s` | Whole closed-loop session, including motion and image exchange. |
+| `first_action_s` | Seconds until the first skill choice. Blank when the agent never chose one. |
+| `closed_views` | Observations returned to the agent. |
+| `attempts`, `moved`, `rejected` | Skill choices, the choices that moved an arm, and the choices rejected without motion. `attempts` = `moved` + `rejected`. |
+| `ik_rejections` | Rejections for an unreachable target. In these trials every rejection was one. |
+| `executed_commands` | 25 Hz joint commands the simulator ran. |
+| `camera_mae_max` | Largest mean absolute difference between the two trials' starting views, on the 0–255 scale. |
+| `closed_exchange_s`, `updated_after_rejection` | Their definitions were not recorded. This report does not use them. |
+
+The open columns match the pilot and max-effort files row for row. The closed columns are the record of the closed-loop runs. The raw closed-loop recordings and the step that paired the two sides are not in the repository, so these columns cannot be regenerated and stand as recorded. For a new run, [`benchmarks.dojo.summary`](../benchmarks/dojo/summary.py) summarizes each mode in its own file.

@@ -100,7 +100,7 @@ Core tools:
 
 All profiles use [contracts](rharness/contracts.py), [Fleet](rharness/fleet.py) and one [MCP server](rharness/mcp_server.py).
 
-Use one server on a trusted workstation. The CLI binds to loopback without authentication. State lives in memory (up to 8 active runs, 24 retained runs, 150 events). Operator quarantine clearance is HTTP-only (`POST /api/robots/<id>/quarantine/clear`) and never exposed as an MCP tool.
+Use one server on a trusted workstation. The CLI binds to loopback without authentication. State lives in memory (up to 8 active runs, 24 retained runs, 150 events). Operator quarantine clearance is HTTP-only (`POST /api/robots/<id>/quarantine/clear`) and never exposed as an MCP tool. That keeps it out of the agent's tool list but is not access control: any local process can call the endpoint, including an agent with shell access.
 
 ## Benchmarks
 

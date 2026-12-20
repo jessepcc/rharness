@@ -15,7 +15,7 @@ On 19 December 2026, four isolated loopback trials ran [benchmarks/apartment.py]
 
 - **`codex` nominal (`0a39c316b4c24538`):** Called `list_robots`, `get_world_state`, `validate_plan`, `dispatch_plan`, `wait_for_event`. Ran `sort_blocks` (`arm_01`) and `vacuum_room(living_room)` (`vacuum_01`) concurrently, then `vacuum_room(desk)`. All 3 blocks ended sorted, both rooms reached `0` debris, and all locks cleared.
 - **`codex` fault (`f4fdcf8f7e2d45ec` → `9ff055e4668b421e`):** After `arm_01` failed mid-sort, `vacuum_room(living_room)` succeeded in parallel while `vacuum_room(desk)` was marked `blocked`. `codex` inspected `get_world_state`, validated a recovery plan containing only `retry_sort_desk` → `vacuum_desk`, dispatched the second run, waited for completion, and finished with all blocks sorted, `0` debris in both rooms, and no locks or quarantine.
-- **`claude` nominal and fault:** Both invocations used the local **Claude Code CLI** (authenticated via `claude.ai` Pro, no Anthropic API key) and emitted `API error · retrying` before timing out at 180 s with zero MCP tool calls. A debug trace showed `OAuth refresh failed: connect ECONNREFUSED 160.79.104.10:443` and `/v1/messages` `Connection error` inside the `claude` binary, even though `curl` reached `160.79.104.10:443` directly (likely firewall/VPN rules scoped to the CLI binary). Both attempts are retained in the CSV as failed rather than omitted.
+- **`claude` nominal and fault:** The Claude Code CLI could not reach the model API. It logged `API error · retrying` until the 180 s timeout and made no MCP calls. These two rows record a connection failure and say nothing about the model.
 
 ## Reproduce
 
@@ -26,4 +26,4 @@ On 19 December 2026, four isolated loopback trials ran [benchmarks/apartment.py]
 .venv/bin/python -m benchmarks.apartment claude --speed 8 --timeout 180 --fault --out benchmark-results/claude-fault
 ```
 
-Limits: simulated apartment dynamics, single run per cell, and `claude` API errors prevented a completed cross-client comparison in this session.
+Limits: one run per cell, and only `codex` reached the robots, so this is not a cross-client comparison. The apartment is [kinematic](simulation.md#apartment): `Complete` confirms that the scripted motions reached their targets, not that grasps or contacts would hold.

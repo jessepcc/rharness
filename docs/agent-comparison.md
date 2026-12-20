@@ -4,7 +4,7 @@
 
 On 15 December 2026, three command-line agents drove the simulated two-arm relay on an Apple M2 Pro. **All 72 primary deliveries succeeded.** The fleet chose the shortest open route in 36 of 36 goal dispatches. The agents did so in 30 of 36 plans. All six longer routes came from the brief prompt, which specified delivery and verification but left distance open.
 
-For routine deliveries, send the destination to the fleet. To study routing decisions, have the agent plan and specify the objective. A separate 12-run follow-up asked for minimum distance in five additional words. All 12 chose a shortest route.
+The conclusion then was to send routine deliveries to the fleet's planner. That planner is gone, so the agent now plans every delivery, and the lesson that carries forward is to state the objective. A separate 12-run follow-up asked for minimum distance in five additional words. All 12 chose a shortest route.
 
 ## Client comparison
 
