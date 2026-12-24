@@ -1,0 +1,86 @@
+<mujoco model="operator">
+  <!-- Mobile manipulator with a forked tool that turns quarter-turn valve levers by contact. -->
+  <default>
+    <geom contype="0" conaffinity="0" group="1"/>
+    <default class="hull"><geom contype="1" conaffinity="1" group="3" rgba="0 0 0 0"/></default>
+    <default class="wheel">
+      <geom type="ellipsoid" size=".18 .06 .18" contype="1" conaffinity="1" friction="1.2 .01 .001" priority="1" mass="4" rgba=".1 .11 .12 1"/>
+      <joint type="hinge" axis="0 1 0" damping=".05"/>
+    </default>
+    <default class="caster"><geom type="sphere" size=".07" contype="1" conaffinity="1" friction=".01 .001 .0001" priority="1" mass=".6" rgba=".1 .11 .12 1"/></default>
+    <default class="arm"><joint type="hinge" axis="0 1 0" damping="6" armature=".3"/></default>
+  </default>
+  <asset>
+    <material name="shell" rgba=".96 .53 .11 1" specular=".5" shininess=".6"/>
+    <material name="link" rgba=".95 .96 .97 1" specular=".6" shininess=".7"/>
+    <material name="track" rgba=".09 .1 .11 1"/>
+    <material name="dark" rgba=".16 .18 .21 1" specular=".4"/>
+    <material name="lens" rgba=".03 .05 .08 1" specular="1" shininess="1"/>
+    <material name="steel" rgba=".62 .66 .7 1" specular=".8" shininess=".7"/>
+  </asset>
+  <worldbody>
+    <body name="base" pos="0 0 .18">
+      <freejoint name="root"/>
+      <geom class="hull" type="box" size=".56 .4 .13" pos="0 0 .18" mass="80"/>
+      <geom type="box" size=".44 .24 .1" pos="0 0 .2" material="shell"/>
+      <geom type="box" size=".2 .22 .1" pos="-.24 0 .38" material="dark"/>
+      <geom type="box" size=".17 .19 .012" pos="-.24 0 .49" material="shell"/>
+      <geom type="box" size=".03 .22 .06" pos=".46 0 .18" material="dark"/>
+      <geom type="cylinder" size=".028 .008" pos=".492 .14 .19" zaxis="1 0 0" rgba="1 1 .85 1"/>
+      <geom type="cylinder" size=".028 .008" pos=".492 -.14 .19" zaxis="1 0 0" rgba="1 1 .85 1"/>
+      <geom type="capsule" size=".15" fromto="-.38 .33 .02 .38 .33 .02" material="track"/>
+      <geom type="capsule" size=".15" fromto="-.38 -.33 .02 .38 -.33 .02" material="track"/>
+      <geom type="box" size=".38 .07 .13" pos="0 .33 .02" material="track"/>
+      <geom type="box" size=".38 .07 .13" pos="0 -.33 .02" material="track"/>
+      <geom type="box" size=".3 .01 .04" pos="0 .405 .03" material="shell"/>
+      <geom type="box" size=".3 .01 .04" pos="0 -.405 .03" material="shell"/>
+      <geom type="cylinder" size=".02 .22" pos="-.36 .14 .7" material="steel"/>
+      <geom type="box" size=".045 .08 .04" pos="-.34 .14 .95" material="dark"/>
+      <geom type="cylinder" size=".028 .01" pos="-.293 .14 .95" zaxis="1 0 0" material="lens"/>
+      <camera name="workspace" pos="-.27 .14 .97" xyaxes="0 -1 0 .3 0 .954" fovy="70"/>
+      <site name="monitor" pos="0 0 .5"/>
+      <body name="wheel_l" pos="0 .33 0"><joint name="wheel_l" class="wheel"/><geom class="wheel"/></body>
+      <body name="wheel_r" pos="0 -.33 0"><joint name="wheel_r" class="wheel"/><geom class="wheel"/></body>
+      <geom class="caster" pos=".42 .24 -.107"/><geom class="caster" pos=".42 -.24 -.107"/>
+      <geom class="caster" pos="-.42 .24 -.107"/><geom class="caster" pos="-.42 -.24 -.107"/>
+      <body name="turret" pos=".2 0 .3" gravcomp="1">
+        <joint name="yaw" class="arm" axis="0 0 1"/>
+        <geom type="cylinder" size=".12 .06" pos="0 0 .06" material="dark" mass="4"/>
+        <geom type="cylinder" size=".085 .13" pos="0 0 .22" material="link" mass="3"/>
+        <body name="upper" pos="0 0 .34" gravcomp="1">
+          <joint name="shoulder" class="arm"/>
+          <geom type="cylinder" size=".085 .1" zaxis="0 1 0" material="dark" mass="2"/>
+          <geom type="capsule" size=".058" fromto=".04 0 0 .68 0 0" material="link" mass="3"/>
+          <geom type="box" size=".16 .062 .02" pos=".36 0 0" material="shell" mass=".2"/>
+          <body name="fore" pos=".72 0 0" gravcomp="1">
+            <joint name="elbow" class="arm"/>
+            <geom type="cylinder" size=".072 .085" zaxis="0 1 0" material="dark" mass="1.5"/>
+            <geom type="capsule" size=".046" fromto=".04 0 0 .68 0 0" material="link" mass="2"/>
+            <geom type="box" size=".14 .05 .018" pos=".36 0 0" material="shell" mass=".2"/>
+            <body name="wrist" pos=".72 0 0" gravcomp="1">
+              <joint name="wrist" class="arm" damping="3"/>
+              <geom type="cylinder" size=".055 .06" zaxis="0 1 0" material="dark" mass=".8"/>
+              <body name="tool" pos=".06 0 0" gravcomp="1">
+                <joint name="roll" class="arm" axis="1 0 0" damping="2"/>
+                <geom type="cylinder" size=".045 .03" pos=".02 0 0" zaxis="1 0 0" material="shell" mass=".5"/>
+                <geom type="box" size=".014 .062 .025" pos=".055 0 0" material="steel" mass=".3"/>
+                <geom name="prong_l" type="capsule" size=".013" fromto=".06 .05 0 .19 .05 0" contype="1" conaffinity="1" friction=".3 .005 .0001" material="steel" mass=".1"/>
+                <geom name="prong_r" type="capsule" size=".013" fromto=".06 -.05 0 .19 -.05 0" contype="1" conaffinity="1" friction=".3 .005 .0001" material="steel" mass=".1"/>
+                <site name="tip" pos=".19 0 0"/>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <velocity name="wheel_l" joint="wheel_l" kv="40" forcerange="-120 120"/>
+    <velocity name="wheel_r" joint="wheel_r" kv="40" forcerange="-120 120"/>
+    <position name="yaw" joint="yaw" kp="900" kv="120" forcerange="-120 120"/>
+    <position name="shoulder" joint="shoulder" kp="1800" kv="200" forcerange="-300 300"/>
+    <position name="elbow" joint="elbow" kp="1500" kv="150" forcerange="-200 200"/>
+    <position name="wrist" joint="wrist" kp="900" kv="60" forcerange="-120 120"/>
+    <position name="roll" joint="roll" kp="400" kv="25" forcerange="-60 60"/>
+  </actuator>
+</mujoco>

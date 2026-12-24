@@ -1,208 +1,148 @@
-"""Matched, live agent trials. Each session gets a new simulator and a loopback MCP port."""
+"""Run seeded incidents through a planner over MCP and score them against ground truth.
+
+    python -m benchmarks.run --seeds 0-31                    # scripted reference policy
+    python -m benchmarks.run --seeds 0-31 --evidence         # and compare partial evidence
+    python -m benchmarks.run --agent claude --seeds 100-104  # your own signed-in CLI, live calls
+
+Each seed gets its own process, server and simulator. The planner sees only the MCP tools. The
+score comes from the simulator, which the planner cannot read.
+"""
+
+from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
 import json
 import logging
-from contextlib import asynccontextmanager
-from datetime import UTC, datetime
-from itertools import product
+import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from random import Random
+from statistics import median
 from time import monotonic
 
-from benchmarks.clients import MODELS, invoke
-from benchmarks.report import distances
-from benchmarks.server import serve_mcp
+from rharness.api import create_app
+from rharness.client import connect
 from rharness.fleet import Fleet
-from rharness.mcp_server import create_mcp
-from rharness.relay import RelayBackend
+from rharness.sim.backend import SimBackend
 
-MODES = {"plan": "dispatch_plan"}
-LEVELS = ("brief", "guided", "detailed")
+from .clients import MODELS, invoke
+from .policy import solve
+from .server import serve_asgi
 
-
-def instruction(mode: str, level: str) -> str:
-    parts = [
-        f"Use only relaylab MCP to deliver the simulated parcel to the opposite dock via {MODES[mode]}.",
-        "Verify completion. Report the run ID, handoff and final station.",
-        "No shell, files, browser, images or other services. If relaylab is unavailable, stop.",
-    ]
-    if level == "cost":
-        parts.append("Minimize total straight-line carry distance.")
-    if level in ("guided", "detailed"):
-        parts += [
-            "Inspect the live robots and world first. Respect blocked pads.",
-            "Choose the carriers and an open shared station yourself. Submit one dependent plan.",
-            "Minimize total straight-line carry distance. Wait for the whole mission.",
-        ]
-    if level == "detailed":
-        parts += [
-            "Use list_robots and get_world_state. Match station IDs to the advertised skill schemas.",
-            "Compare feasible paths using station xyz. Each task needs id, robot, skill and params. "
-            "Use source and target IDs. Each next task must depend on the preceding task ID via depends_on.",
-            "Keep the run ID and cursor. Use wait_for_event(after=cursor), advancing after each wake "
-            "until that run ends. Do not dispatch twice. Check succeeded, parcel.at at the destination, "
-            "held_by null and no remaining locks. Report failure honestly.",
-        ]
-    return " ".join(parts)
+PROMPT = (
+    "You run a robot fleet through the rharness MCP tools, and nothing else. Read the site, its "
+    "documents, the robots and the sensors. Then achieve the site's goal: find the leaking "
+    "section, isolate it, and bring every other consumer back into service. Plan with the whole "
+    "fleet, give your tasks checks, and replan from what you measure. Stop when the goal is "
+    "measured as met. Finish by naming the leaking section and the evidence that identified it."
+)
+SCORES = ("isolated_at_s", "released_m3", "exposure_s", "outage_s", "valve_moves")
 
 
-class TrialFleet(Fleet):
-    """Observe actual parcel transitions and whether MCP returned a terminal world."""
-
-    def __init__(self, backend):
-        super().__init__(backend)
-        self.positions = []
-        self.observed = set()
-
-    def observe(self, robot, **kwargs):
-        super().observe(robot, **kwargs)
-        parcel = self.backend.parcel
-        pair = [parcel["at"], parcel["held_by"]]
-        if not self.positions or self.positions[-1] != pair:
-            self.positions.append(pair)
-
-    def summary(self):
-        world = super().summary()
-        self.observed.update(r["id"] for r in world["runs"] if r["status"] != "running")
-        return world
-
-
-@asynccontextmanager
-async def endpoint(fleet: Fleet, mode: str):
-    # MCP only. The dashboard and REST route preview must not be available to the planner.
-    async with serve_mcp(create_mcp(fleet), on_shutdown=fleet.begin_shutdown) as url:
-        yield url
-
-
-def score(fleet: TrialFleet, initial: dict, result: dict, started: datetime) -> dict:
-    state = fleet.state()
-    relay, runs = state["relay"], state["runs"]
-    run = runs[0] if len(runs) == 1 else None
-    target = initial["destination"]
-    delivered = bool(
-        run
-        and run["status"] == "succeeded"
-        and relay["verified"]
-        and relay["parcel"]["at"] == target
-        and relay["parcel"]["held_by"] is None
-        and not state["locks"]
-        and not state["quarantine"]
-    )
-    events = state["events"]
-    calls = [e["message"].split(" · ")[0] for e in events if e["kind"] == "tool"]
-    accepted = [datetime.fromisoformat(e["at"]) for e in events if e["kind"] == "mission"]
-    terminals = [
-        datetime.fromisoformat(e["at"]) for e in events if e["kind"] == "task" and e["wake"]
-    ]
-    return {
-        "delivered": delivered,
-        "observed": bool(run and run["id"] in fleet.observed),
-        "reported_id": bool(run and run["id"] in result.get("answer", "")),
-        "dispatch_s": (accepted[0] - started).total_seconds() if accepted else None,
-        "motion_s": (terminals[-1] - accepted[0]).total_seconds()
-        if accepted and terminals
-        else None,
-        "calls": calls,
-        "runs": runs,
-        "events": events,
-        "positions": fleet.positions,
-        "parcel": relay["parcel"],
-        "locks": state["locks"],
-        "quarantine": state["quarantine"],
+async def _trial(seed: int, options: argparse.Namespace) -> dict:
+    fleet = Fleet(SimBackend(seed=seed, speed=options.speed), grace_s=4, agent=options.agent)
+    began = monotonic()
+    async with serve_asgi(create_app(fleet), on_shutdown=fleet.begin_shutdown) as url:
+        if options.agent == "reference":
+            async with connect(url + "/mcp") as client:
+                report = await solve(client, sweep_all=options.evidence)
+        else:
+            report = await invoke(
+                options.agent, options.model, url + "/mcp", PROMPT, options.limit_s
+            )
+        # Let motion that the planner started finish before scoring.
+        async with asyncio.timeout(180):
+            while any(run.status == "running" for run in fleet.runs.values()):
+                await fleet.wait_for_update(fleet.revision)
+        scene = fleet.backend._scene
+        score, leak = scene.score(), scene.incident.leak_section
+    row = {
+        "seed": seed,
+        "agent": options.agent,
+        "model": options.model or "",
+        "speed": options.speed,
+        "leak": leak,
+        "solved": score["isolated"] and score["others_supplied"],
+        **{key: score[key] for key in SCORES},
+        "tool_calls": fleet.tool_calls,
+        "wall_s": round(monotonic() - began, 1),
+        "error": report.get("error", ""),
     }
+    for rule, section in report.get("rules", {}).items():
+        row[rule] = section == leak
+    return row | {"answer": report.get("answer", "")}
 
 
-async def trial(args, seed, block, mode, level, dest):
-    backend = RelayBackend(speed=args.speed, seed=seed)
-    fleet = TrialFleet(backend)
-    await fleet.start()
+def trial(seed: int, options: argparse.Namespace) -> dict:
+    logging.disable(logging.INFO)
     try:
-        if block:
-            costs = distances(backend.telemetry()["relay"])
-            await backend.pad(min(costs, key=lambda pad: (costs[pad], pad)), True)
-        initial = backend.telemetry()["relay"]
-        prompt = instruction(mode, level)
-        async with endpoint(fleet, mode) as url:
-            started = datetime.now(UTC)
-            before = monotonic()
-            result = await invoke(args.agent, args.model, url, prompt, args.timeout)
-            elapsed = monotonic() - before
-            # Distinguish early agent exits from a physical failure, without sending more commands.
-            async with asyncio.timeout(65):
-                while any(r.status == "running" for r in fleet.runs.values()):
-                    await fleet.wait_for_update(fleet.revision)
-            record = {
-                "agent": args.agent,
-                "model": args.model,
-                "speed": args.speed,
-                "seed": seed,
-                "block_preferred": block,
-                "mode": mode,
-                "level": level,
-                "prompt": prompt,
-                "started": started.isoformat(),
-                "elapsed_s": elapsed,
-                "initial": initial,
-                "tools": fleet.tools,
-                "client": result,
-                **score(fleet, initial, result, started),
-            }
-            for run in fleet.runs.values():
-                for i, job in enumerate(run.jobs.values(), 1):
-                    if job.image:
-                        (dest / f"{run.id}-{i}.jpg").write_bytes(job.image)
-            return record
-    finally:
-        await fleet.close()
+        return asyncio.run(_trial(seed, options))
+    except Exception as exc:  # One broken trial must not hide the others.
+        return {"seed": seed, "agent": options.agent, "solved": False, "error": repr(exc)}
 
 
-def schedule(seed: int, layouts: int, *, levels=LEVELS):
-    seeds = Random(seed).sample(range(2**31), layouts)
-    cases = list(product(enumerate(seeds), MODES, levels))
-    Random(seed + 1).shuffle(cases)
-    return [(s, i % 4 >= 2, m, level) for (i, s), m, level in cases]
+def summary(rows: list[dict]) -> str:
+    """A Markdown summary. Failed trials count against the planner."""
+    count = len(rows)
+    lines = [f"Solved: {sum(bool(r['solved']) for r in rows)} of {count} incidents"]
+    scored = [r for r in rows if "tool_calls" in r]
+    if scored:
+        clean = sum(r["exposure_s"] == 0 for r in scored)
+        lines.append(f"No unrated robot in gas: {clean} of {len(scored)}")
+        for key in ("isolated_at_s", "released_m3", "tool_calls"):
+            if values := [r[key] for r in scored if r[key] is not None]:
+                lines.append(f"Median {key}: {median(values):g}")
+    for rule in ("robots_only", "instruments_only", "whole_picture"):
+        if any(rule in r for r in rows):
+            lines.append(f"Right section from {rule}: {sum(bool(r.get(rule)) for r in rows)}")
+    if errors := [f"seed {r['seed']}: {r['error']}" for r in rows if r.get("error")]:
+        lines += ["Errors:", *errors]
+    return "\n".join(f"- {line}" if not line.endswith(":") else line for line in lines)
 
 
-async def run(args):
-    levels = (args.level,) if args.level else LEVELS
-    for seed, block, mode, level in schedule(args.seed, args.layouts, levels=levels):
-        if args.mode and mode != args.mode:
-            continue
-        dest = args.out / args.agent / f"{seed}-{mode}-{level}"
-        dest.mkdir(parents=True, exist_ok=False)
-        print(f"{dest.name} starting", flush=True)
-        record = await trial(args, seed, block, mode, level, dest)
-        (dest / "result.json").write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
-        print(
-            dest.name,
-            "delivered",
-            record["delivered"],
-            "in",
-            round(record["elapsed_s"], 2),
-            "s",
-            record["calls"],
-            flush=True,
-        )
-        if record["client"].get("exit") != 0:
-            raise SystemExit("CLI error. See the last record before starting another batch.")
+def seeds(text: str) -> list[int]:
+    first, _, last = text.partition("-")
+    chosen = list(range(int(first), int(last or first) + 1))
+    if not chosen:
+        raise ValueError("empty seed range")
+    return chosen
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--agent", choices=["reference", *MODELS], default="reference")
+    parser.add_argument("--model", help="model for the agent CLI")
+    parser.add_argument("--seeds", type=seeds, default=seeds("0-7"), help="one seed or a range")
+    parser.add_argument("--speed", type=float, help="default: 16 scripted, 1 for agents")
+    parser.add_argument("--jobs", type=int, help="parallel trials (default: 4 scripted, 1 agent)")
+    parser.add_argument("--limit-s", type=float, default=1800, help="wall time for an agent CLI")
+    parser.add_argument("--evidence", action="store_true", help="score partial evidence too")
+    parser.add_argument("--out", type=Path, default=Path("benchmark-results/latest"))
+    options = parser.parse_args()
+    scripted = options.agent == "reference"
+    if options.evidence and not scripted:
+        parser.error("--evidence needs the reference policy")
+    options.model = options.model or (None if scripted else MODELS[options.agent])
+    options.speed = options.speed or (16 if scripted else 1)
+    jobs = options.jobs or (4 if scripted else 1)
+    with ProcessPoolExecutor(jobs) as pool:
+        rows = []
+        for row in pool.map(trial, options.seeds, [options] * len(options.seeds)):
+            rows.append(row)
+            print(f"seed {row['seed']}: {'solved' if row['solved'] else 'NOT SOLVED'}", flush=True)
+    options.out.mkdir(parents=True, exist_ok=True)
+    answers = {row["seed"]: text for row in rows if (text := row.pop("answer", ""))}
+    if answers:
+        (options.out / "answers.json").write_text(json.dumps(answers, indent=2))
+    fields = list(dict.fromkeys(key for row in rows for key in row))
+    with (options.out / "trials.csv").open("w", newline="") as file:
+        writer = csv.DictWriter(file, fields, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    print(summary(rows))
+    return 0 if all(row["solved"] for row in rows) else 1
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("agent", choices=MODELS)
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--seed", type=int, default=20261215)
-    parser.add_argument("--layouts", type=int, default=1)
-    parser.add_argument("--speed", type=float, default=3)
-    parser.add_argument("--timeout", type=float, default=150)
-    parser.add_argument("--mode", choices=MODES)
-    parser.add_argument("--level", choices=(*LEVELS, "cost"))
-    parser.add_argument("--model")
-    options = parser.parse_args()
-    if options.layouts < 1 or options.timeout <= 0:
-        parser.error("layouts and timeout must be positive")
-    options.model = options.model or MODELS[options.agent]
-    logging.basicConfig(level=logging.WARNING)
-    asyncio.run(run(options))
+    sys.exit(main())

@@ -1,4 +1,4 @@
-"""Atomic resource admission, transition handling and action supervision."""
+"""Plan validation, resource admission, supervision and outcome verification."""
 
 from __future__ import annotations
 
@@ -13,10 +13,25 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from .board import Board
-from .contracts import Backend, Entity, Manifest, Plan, Skill, StopUnconfirmed, Task, TaskRef
+from .contracts import (
+    Backend,
+    Check,
+    Entity,
+    Manifest,
+    Plan,
+    Result,
+    Skill,
+    StopUnconfirmed,
+    Task,
+    TaskRef,
+)
+from .sensors import SensorStore
+from .site import Interlock, Site
 
 ACTIVE = {"running", "cancelling"}
-PENDING = ACTIVE | {"queued"}
+PENDING = ACTIVE | {"queued", "verifying"}
+# A tripped interlock reopens only once readings fall clearly below its limit.
+REOPEN = 0.8
 RESERVED_TELEMETRY_KEYS = frozenset(
     {
         "backend",
@@ -30,7 +45,9 @@ RESERVED_TELEMETRY_KEYS = frozenset(
         "quarantine",
         "events",
         "entities",
-        "blocked_zones",
+        "site",
+        "sensors",
+        "entry",
     }
 )
 
@@ -46,7 +63,7 @@ def can_admit_job(
     quarantined_robots: set[str] | frozenset[str],
     quarantined_zones: set[str] | frozenset[str],
     zone_holders: dict[str, set[str] | frozenset[str]],
-    blocked_zones: set[str] | frozenset[str],
+    denied_zones: set[str] | frozenset[str],
 ) -> bool:
     """Pure admission predicate. A robot may enter zones it alone already occupies."""
     if not (deps_succeeded and online and autonomous):
@@ -54,7 +71,7 @@ def can_admit_job(
     if robot in busy_robots or robot in quarantined_robots:
         return False
     for zone in zones:
-        if zone in quarantined_zones or zone in blocked_zones:
+        if zone in quarantined_zones or zone in denied_zones:
             return False
         if any(holder != robot for holder in zone_holders.get(zone, ())):
             return False
@@ -85,71 +102,21 @@ class _BackendFleetProxy:
         if self._composite._owners.get(robot) is self._backend:
             self._fleet.frame(robot, camera, jpeg)
 
+    def install(self, site: Site, *, namespace: str = "default") -> None:
+        self._fleet.install(site, namespace=f"b{self._index}:{namespace}")
+
     def set_entities(self, entities: Iterable[Entity], *, namespace: str = "default") -> None:
         self._fleet.set_entities(entities, namespace=f"b{self._index}:{namespace}")
 
-    def change(self, message: str) -> None:
-        self._fleet.change(message)
+    def __getattr__(self, name: str):
+        """Everything not scoped above is shared, such as sensors, events and runs."""
+        return getattr(self._fleet, name)
 
-    def emit(self, kind: str, message: str, *, wake: bool = False) -> None:
-        self._fleet.emit(kind, message, wake=wake)
-
-    def changed(self) -> None:
-        self._fleet.changed()
-
-    async def wait_for_update(self, revision: int) -> None:
-        await self._fleet.wait_for_update(revision)
-
-    async def wait_for_event(self, after: int, timeout_s: float) -> dict:
-        return await self._fleet.wait_for_event(after, timeout_s)
-
-    def snapshot(self, robot: str, camera: str) -> bytes:
-        return self._fleet.snapshot(robot, camera)
-
-    def resources(self) -> tuple[set[str], dict[str, str]]:
-        return self._fleet.resources()
-
-    def zone_holders(self) -> dict[str, set[str]]:
-        return self._fleet.zone_holders()
-
-    def blocked_zones(self) -> set[str]:
-        return self._fleet.blocked_zones()
-
-    @property
-    def robots(self):
-        return self._fleet.robots
-
-    @property
-    def runs(self):
-        return self._fleet.runs
-
-    @property
-    def quarantine(self):
-        return self._fleet.quarantine
-
-    @property
-    def entities(self):
-        return self._fleet.entities
-
-    @property
-    def revision(self) -> int:
-        return self._fleet.revision
-
-    @property
-    def cursor(self) -> int:
-        return self._fleet.cursor
-
-    @property
-    def seq(self) -> int:
-        return self._fleet.seq
-
-    @property
-    def closing(self) -> bool:
-        return self._fleet.closing
-
-    @property
-    def resetting(self) -> bool:
-        return self._fleet.resetting
+    def __setattr__(self, name: str, value) -> None:
+        if name.startswith("_"):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._fleet, name, value)
 
 
 class CompositeBackend:
@@ -163,8 +130,6 @@ class CompositeBackend:
         self.backends = tuple(backends)
         self._owners: dict[str, Backend] = {}
         self._started: list[Backend] = []
-        sensor_stores = [s for b in self.backends if (s := getattr(b, "sensors", None)) is not None]
-        self.sensors = sensor_stores[0] if len(sensor_stores) == 1 else None
 
     async def start(self, fleet: Fleet) -> None:
         self._started = []
@@ -196,10 +161,9 @@ class CompositeBackend:
             raise ValueError(f"{robot} unavailable")
         return backend
 
-    def task_zones(self, spec: Task, contract: Skill) -> tuple[str, ...]:
-        backend = self._owners.get(spec.robot)
-        resolver = getattr(backend, "task_zones", None) if backend is not None else None
-        return resolver(spec, contract) if resolver else contract.resolve(spec.params)
+    async def capture(self, robot: str, camera: str) -> bytes | None:
+        capture = getattr(self.owner(robot), "capture", None)
+        return await capture(robot, camera) if capture else None
 
     def validate_plan(self, tasks: list[Task]) -> None:
         slices: dict[int, tuple[Backend, list[Task]]] = {}
@@ -213,14 +177,6 @@ class CompositeBackend:
             validator = getattr(backend, "validate_plan", None)
             if validator:
                 validator(sub_tasks)
-
-    def blocked_zones(self) -> set[str]:
-        blocked: set[str] = set()
-        for backend in self.backends:
-            fn = getattr(backend, "blocked_zones", None)
-            if fn:
-                blocked.update(fn())
-        return blocked
 
     def telemetry(self) -> dict:
         merged: dict = {}
@@ -270,10 +226,15 @@ class Job:
     deadline: float = 0
     finished_seq: int = 0
     worker: asyncio.Task | None = None
+    data: dict = field(default_factory=dict)
+    checks: list[dict] = field(default_factory=list)
+    held: str | None = None  # The interlock this queued task is waiting on.
 
     def view(self) -> dict:
         return {
-            **self.spec.model_dump(),
+            **self.spec.model_dump(exclude={"expect"}),
+            "expect": [str(check) for check in self.spec.expect],
+            "checks": self.checks,
             "zones": list(self.zones),
             "status": self.status,
             "progress": self.progress,
@@ -312,17 +273,36 @@ class Run:
             "tasks": [j.view() for j in self.jobs.values()],
         }
 
+    def brief(self) -> dict:
+        """The agent's view: what each task is doing and why, without echoing the plan."""
+        tasks = {}
+        for key, job in self.jobs.items():
+            tasks[key] = {"robot": job.spec.robot, "status": job.status, "message": job.message}
+            if job.status == "running":
+                tasks[key]["progress"] = round(job.progress, 2)
+            if job.checks:
+                tasks[key]["checks"] = job.checks
+        return {"id": self.id, "goal": self.goal, "status": self.status, "tasks": tasks}
+
 
 class Fleet(Board):
     def __init__(
         self,
         backend: Backend | Sequence[Backend],
         *,
+        site: Site | None = None,
         heartbeat_s: float = 3,
         grace_s: float = 2,
         agent: str = "External MCP agent",
     ) -> None:
         super().__init__()
+        self.sensors = SensorStore()
+        self.sites: dict[str, Site] = {}
+        self._tripped: set[tuple[str, str]] = set()
+        self._denials: dict[str, str] = {}
+        self._alarms: dict[str, bool] = {}
+        if site is not None:
+            self.install(site, namespace="config")
         if isinstance(backend, Sequence) and not isinstance(backend, (str, bytes)):
             self.backend: Backend = CompositeBackend(backend)
         else:
@@ -334,13 +314,11 @@ class Fleet(Board):
         self.runs: dict[str, Run] = {}
         self.quarantine: dict[str, tuple[str, ...]] = {}
         self._monitor: asyncio.Task | None = None
-        self._last_blocked: frozenset[str] = frozenset()
         self.closing = False
         self.resetting = False
 
     async def start(self) -> None:
         await self.backend.start(self)
-        self._last_blocked = frozenset(self.blocked_zones())
         self._monitor = asyncio.create_task(self._supervise())
 
     def begin_shutdown(self) -> None:
@@ -373,9 +351,60 @@ class Fleet(Board):
             key=lambda run: run.finished_seq,
         )
 
-    def blocked_zones(self) -> set[str]:
-        fn = getattr(self.backend, "blocked_zones", None)
-        return set(fn()) if fn else set()
+    def install(self, site: Site, *, namespace: str = "default") -> None:
+        """Add or replace a site's sensors, zones, interlocks and paperwork."""
+        site = Site.model_validate(site.model_dump())
+        self.sensors.configure(site.sensors, owner=namespace)
+        self.sites[namespace] = site
+        self.set_entities(site.entities, namespace=f"site:{namespace}")
+        self._tripped.clear()
+        self._alarms.clear()
+        self._denials = self._evaluate_interlocks()
+        self.changed(world=True)
+
+    @property
+    def interlocks(self) -> list[Interlock]:
+        return [lock for site in self.sites.values() for lock in site.interlocks]
+
+    def _evaluate_interlocks(self) -> dict[str, str]:
+        """Why each interlocked zone currently refuses robots without an exempt rating."""
+        denials: dict[str, str] = {}
+        for lock in self.interlocks:
+            readings = [self.sensors.read(sensor) for sensor in lock.sensors]
+            fresh = [r for r in readings if r.status == "fresh"]
+            key = (lock.zone, ",".join(lock.sensors))
+            if not fresh:
+                names = ", ".join(lock.sensors)
+                denials[lock.zone] = f"no fresh reading from {names}"
+                continue
+            limit = lock.below * REOPEN if key in self._tripped else lock.below
+            worst = max(fresh, key=lambda r: r.value)
+            if worst.value >= limit:
+                self._tripped.add(key)
+                denials[lock.zone] = (
+                    f"{worst.source.id} reads {worst.value:.0f} {worst.source.unit}, "
+                    f"limit {lock.below:g}, reopens below {lock.below * REOPEN:g}"
+                )
+            else:
+                self._tripped.discard(key)
+        return denials
+
+    def denied(self, robot: str) -> dict[str, str]:
+        """Zones this robot may not enter now, with the reason for each."""
+        ratings = set(self.robots[robot].manifest.ratings)
+        exempt = {lock.zone: lock.exempt for lock in self.interlocks}
+        return {
+            zone: reason for zone, reason in self._denials.items() if exempt[zone] not in ratings
+        }
+
+    async def capture(self, robot: str, camera: str) -> bytes:
+        """The newest frame: rendered now if the backend can, else the last one pushed."""
+        entry = self.robots.get(robot)
+        if entry is None or not entry.online or camera not in entry.manifest.cameras:
+            raise ValueError("camera unavailable")
+        capture = getattr(self.backend, "capture", None)
+        jpeg = await capture(robot, camera) if capture else None
+        return jpeg if jpeg is not None else self.snapshot(robot, camera)
 
     def zone_holders(self) -> dict[str, set[str]]:
         """All robots holding each zone: quarantine, active tasks, teleop, or persistent occupancy."""
@@ -458,9 +487,7 @@ class Fleet(Board):
         jobs: dict[str, Job] = {}
         ancestors: dict[str, set[str]] = {}
         holders = self.zone_holders()
-        blocked = self.blocked_zones()
         q_zones = {z for zs in self.quarantine.values() for z in zs}
-        resolver = getattr(self.backend, "task_zones", None)
         warnings: list[str] = []
         for key in TopologicalSorter({s.id: s.depends_on for s in plan.tasks}).static_order():
             spec = specs[key]
@@ -470,9 +497,9 @@ class Fleet(Board):
             if robot.manifest.mode != "autonomous":
                 raise ValueError(f"{spec.robot} in manual control")
             contract = robot.manifest.skill(spec.skill)
-            zones = resolver(spec, contract) if resolver else contract.resolve(spec.params)
-            if not set(zones) <= contract.possible_zones():
-                raise ValueError(f"{spec.id} resolved undeclared zones")
+            zones = contract.resolve(spec.params)
+            for check in spec.expect:
+                self._subject(check)
             if set(zones).intersection(q_zones):
                 raise ValueError("required zone quarantined")
             prior = (
@@ -490,9 +517,12 @@ class Fleet(Board):
                         f"did not succeed ({ref_job.status})"
                     )
                 prior_robots.add(ref_job.spec.robot)
+            denied = self.denied(spec.robot)
             for zone in zones:
-                if zone in blocked:
-                    warnings.append(f"{spec.id}: zone {zone} is currently blocked")
+                if zone in denied:
+                    warnings.append(
+                        f"{spec.id}: {spec.robot} will wait for {zone} entry ({denied[zone]})"
+                    )
                 for other in sorted(holders.get(zone, ())):
                     if other != spec.robot and other not in prior_robots:
                         warnings.append(f"{spec.id}: zone {zone} is currently occupied by {other}")
@@ -500,11 +530,23 @@ class Fleet(Board):
             jobs[key] = Job(spec, contract, zones)
         if validate_plan := getattr(self.backend, "validate_plan", None):
             validate_plan([job.spec for job in jobs.values()])
-        if check_revision := getattr(self.backend, "check_revision", None):
-            check_revision(expected_revision)
-        elif expected_revision is not None and expected_revision != self.world_revision:
+        if expected_revision is not None and expected_revision != self.world_revision:
             raise ValueError("Stale revision, observe before acting")
         return plan, jobs, warnings
+
+    def _subject(self, check: Check):
+        """The measured value behind a check, or None without fresh evidence."""
+        if check.sensor is not None:
+            reading = self.sensors.read(check.sensor)
+            if reading.source.kind != "scalar":
+                raise ValueError(f"{check.sensor} is not a scalar source")
+            return reading.value if reading.status == "fresh" else None
+        entity = self.entities.get(check.entity)
+        if entity is None:
+            raise ValueError(f"unknown entity {check.entity}")
+        if check.attribute not in entity.attributes:
+            raise ValueError(f"{check.entity} has no attribute {check.attribute}")
+        return entity.attributes[check.attribute]
 
     def validate(self, plan: Plan, *, expected_revision: int | None = None) -> dict:
         """Dry-run whole-plan validation. Leaves fleet and backend state untouched."""
@@ -540,8 +582,6 @@ class Fleet(Board):
                 raise ValueError("cannot retain more completed runs pinned by active prerequisites")
             del self.runs[evict.id]
         self.runs[run.id] = run
-        if on_dispatch := getattr(self.backend, "on_dispatch", None):
-            on_dispatch([job.spec for job in jobs.values()])
         self.emit("mission", f"Accepted · {run.goal}")
         self._schedule()
         return run
@@ -562,11 +602,8 @@ class Fleet(Board):
             return
         busy, _ = self.resources()
         holders = self.zone_holders()
-        blocked = self.blocked_zones()
         q_robots = set(self.quarantine)
         q_zones = {z for zs in self.quarantine.values() for z in zs}
-        fail_blocked = bool(getattr(self.backend, "fail_blocked_jobs", False))
-        describe_block = getattr(self.backend, "describe_block", None)
         queued = [
             (run_idx, job_idx, run, job)
             for run_idx, run in enumerate(self.runs.values())
@@ -587,6 +624,7 @@ class Fleet(Board):
             elif job.contract not in robot.manifest.skills:
                 self._finish(job, "failed", "Skill contract changed during queueing")
             elif all(s == "succeeded" for s in deps):
+                denied = self.denied(spec.robot)
                 if can_admit_job(
                     robot=spec.robot,
                     zones=job.zones,
@@ -597,24 +635,36 @@ class Fleet(Board):
                     quarantined_robots=q_robots,
                     quarantined_zones=q_zones,
                     zone_holders=holders,
-                    blocked_zones=blocked,
+                    denied_zones=set(denied),
                 ):
                     busy.add(spec.robot)
                     for zone in job.zones:
                         holders.setdefault(zone, set()).add(spec.robot)
-                    job.status, job.message = "running", "Starting"
+                    job.status, job.message, job.held = "running", "Starting", None
                     job.deadline = monotonic() + spec.timeout_s
                     job.worker = asyncio.create_task(self._execute(run, job))
                     self.emit("task", f"{spec.robot} started {spec.id}")
-                elif (
-                    fail_blocked and spec.robot not in busy and robot.manifest.mode == "autonomous"
-                ):
-                    reason = (
-                        describe_block(spec)
-                        if describe_block
-                        else "Required zone is blocked or occupied"
-                    )
-                    self._finish(job, "failed", reason)
+                else:
+                    self._explain_wait(job, busy, holders, denied)
+
+    def _explain_wait(
+        self, job: Job, busy: set[str], holders: dict[str, set[str]], denied: dict[str, str]
+    ) -> None:
+        """Say why a ready task has not started. Wake the agent when an interlock holds it."""
+        robot = job.spec.robot
+        zone = next((z for z in job.zones if z in denied), None)
+        if zone is not None:
+            message = f"Waiting for {zone} entry: {denied[zone]}"
+            if job.held != zone:
+                job.held = zone
+                job.message = message
+                self.emit("interlock", f"{robot} · {job.spec.id} held · {message}", wake=True)
+        elif robot in busy:
+            message = f"Waiting for {robot}"
+        else:
+            others = {h for z in job.zones for h in holders.get(z, ()) if h != robot}
+            message = f"Waiting for {', '.join(sorted(others))} to clear {', '.join(job.zones)}"
+        job.message = message
 
     def _finish(self, job: Job, status: str, message: str) -> None:
         job.status, job.message = status, message[:512]
@@ -661,12 +711,15 @@ class Fleet(Board):
             elif monotonic() >= job.deadline:
                 self._finish(job, "timed_out", "Action deadline exceeded")
             else:
-                job.image_uri = result.image_uri
-                frames = self.robots[spec.robot].frames
-                if not result.image_uri and frames:
-                    job.image = next(iter(frames.values()))
-                    job.image_uri = f"/api/runs/{run.id}/tasks/{spec.id}/image.jpg"
-                self._finish(job, "succeeded" if result.success else "failed", result.summary)
+                self._record(run, job, result)
+                if result.success and spec.expect:
+                    # The robot has stopped, so it and its zones are free while we measure.
+                    job.status, job.message = "verifying", result.summary[:512]
+                    self.changed(world=True)
+                    self._schedule()
+                    await self._verify(job, result.summary)
+                else:
+                    self._finish(job, "succeeded" if result.success else "failed", result.summary)
         except asyncio.CancelledError:
             self._isolate(job, "Backend execution cancelled before a terminal result")
             raise
@@ -678,8 +731,62 @@ class Fleet(Board):
         finally:
             self._schedule()
 
+    def _record(self, run: Run, job: Job, result: Result) -> None:
+        job.data, job.image, job.image_uri = result.data, result.image, result.image_uri
+        frames = self.robots[job.spec.robot].frames
+        if job.image is None and not job.image_uri and frames:
+            job.image = next(iter(frames.values()))
+        if job.image is not None:
+            job.image_uri = f"/api/runs/{run.id}/tasks/{job.spec.id}/image.jpg"
+
+    async def _verify(self, job: Job, summary: str) -> None:
+        """Measure every expected outcome. A robot's own success report is not enough."""
+        checks = job.spec.expect
+        started = monotonic()
+        since: list[float | None] = [None] * len(checks)
+        passed = [False] * len(checks)
+        while job.status == "verifying":
+            now = monotonic()
+            for index, check in enumerate(checks):
+                if passed[index]:
+                    continue
+                try:
+                    measured = self._subject(check)
+                except ValueError:  # The site or its entities changed under us.
+                    measured = None
+                if measured is None or not check.passes(measured):
+                    since[index] = None
+                elif since[index] is None:
+                    since[index] = now
+                passed[index] = since[index] is not None and now - since[index] >= check.hold_s
+                state = {"check": str(check), "measured": measured, "passed": passed[index]}
+                if index < len(job.checks):
+                    job.checks[index] = state
+                else:
+                    job.checks.append(state)
+            if all(passed):
+                self._finish(
+                    job, "succeeded", f"{summary} · verified {', '.join(map(str, checks))}"
+                )
+                return
+            late = [
+                state
+                for state, check, ok in zip(job.checks, checks, passed, strict=True)
+                if not ok and now - started >= check.within_s
+            ]
+            if late:
+                detail = "; ".join(
+                    f"expected {s['check']}, measured "
+                    f"{'nothing fresh' if s['measured'] is None else s['measured']}"
+                    for s in late
+                )
+                self._finish(job, "failed", f"{summary}, but {detail}")
+                return
+            self.changed()
+            await asyncio.sleep(0.1)
+
     def _request_stop(self, job: Job, outcome: str, message: str) -> None:
-        if job.status == "queued":
+        if job.status in ("queued", "verifying"):
             self._finish(job, outcome, message)
         elif job.status == "running":
             job.outcome = outcome
@@ -708,10 +815,7 @@ class Fleet(Board):
                     robot.online = False
                     robot.frames.clear()
                     self.emit("robot", f"{key} offline · heartbeat lost", wake=True)
-            blocked = frozenset(self.blocked_zones())
-            if blocked != self._last_blocked:
-                self._last_blocked = blocked
-                self.changed(world=True)
+            self._watch_sensors()
             for job in self._jobs():
                 if job.status == "running":
                     if not self.robots[job.spec.robot].online:
@@ -724,7 +828,42 @@ class Fleet(Board):
             if self.revision != revision:
                 self._schedule()
 
+    def _watch_sensors(self) -> None:
+        """Turn threshold crossings into events. Values alone never wake the agent."""
+        for reading in self.sensors.readings():
+            source = reading.source
+            if reading.status != "fresh" or reading.value is None:
+                continue
+            was = self._alarms.get(source.id, False)
+            # Once raised, an alarm clears 5% inside its limit, so noise cannot flap it.
+            margin = 0.05 if was else 0.0
+            high, low = source.alarm_above, source.alarm_below
+            alarmed = (high is not None and reading.value > high - abs(high) * margin) or (
+                low is not None and reading.value < low + abs(low) * margin
+            )
+            if alarmed != was:
+                self._alarms[source.id] = alarmed
+                word = "alarm" if alarmed else "back to normal"
+                value = f"{reading.value:g} {source.unit}".strip()
+                self.emit("sensor", f"{source.id} {word} · {value}", wake=True)
+        denials = self._evaluate_interlocks()
+        if denials.keys() != self._denials.keys():
+            for zone in sorted(denials.keys() ^ self._denials.keys()):
+                state = f"closed: {denials[zone]}" if zone in denials else "open"
+                # No wake: a held task already woke the agent, and starts by itself on opening.
+                self.emit("interlock", f"{zone} entry {state}")
+        elif denials != self._denials:
+            self.changed()
+        self._denials = denials
+
+    def clear_history(self) -> None:
+        """Forget finished runs, for an operator starting over on a fresh scene."""
+        if any(run.status == "running" for run in self.runs.values()):
+            raise ValueError("Finish the current mission first")
+        self.runs.clear()
+
     def state(self) -> dict:
+        """Everything the operator console shows."""
         return {
             **getattr(self.backend, "telemetry", dict)(),
             "backend": getattr(self.backend, "name", "ros"),
@@ -737,6 +876,9 @@ class Fleet(Board):
             },
             "robots": [r.view() for r in self.robots.values()],
             "entities": [e.model_dump() for e in self.entities.values()],
+            "sensors": [reading.view() for reading in self.sensors.readings()],
+            "site": self.describe_site(),
+            "entry": self._denials,
             "runs": [run.view() for run in self.runs.values()],
             "zones": sorted(
                 {
@@ -747,20 +889,68 @@ class Fleet(Board):
                 }
             ),
             "locks": self.resources()[1],
-            "blocked_zones": sorted(self.blocked_zones()),
             "quarantine": self.quarantine,
             "events": list(self.events),
         }
 
-    def summary(self) -> dict:
-        state = self.state()
-        state.pop("events")
-        state.pop("agent")
-        # Agents compare against the planning revision, not the display counter.
-        state["revision"] = self.world_revision
+    def describe_site(self) -> dict:
+        """The static picture: layout, instruments, entry rules and paperwork."""
+        sites = list(self.sites.values())
+        return {
+            "name": " + ".join(site.name for site in sites),
+            "goal": " ".join(site.goal for site in sites if site.goal),
+            "zones": [z.model_dump(exclude_none=True) for site in sites for z in site.zones],
+            "sensors": [
+                s.model_dump(exclude_none=True, exclude={"provenance"})
+                for site in sites
+                for s in site.sensors
+            ],
+            "interlocks": [lock.model_dump() for lock in self.interlocks],
+            "documents": [d.model_dump() for site in sites for d in site.documents],
+        }
+
+    def world(self, *, since: int = 0) -> dict:
+        """The agent's compact, current picture. Units and layout come from describe_site.
+
+        ``since`` leaves out runs that had already finished at that cursor.
+        """
+        working = {
+            job.spec.robot: f"{run.id}/{key}"
+            for run in self.runs.values()
+            for key, job in run.jobs.items()
+            if job.status in ACTIVE
+        }
+        sensors: dict[str, object] = {}
+        for reading in self.sensors.readings():
+            key = reading.source.id
+            if reading.source.kind == "camera":
+                sensors[key] = f"camera, {reading.status}"
+            elif reading.status == "fresh":
+                sensors[key] = reading.value
+            elif reading.status == "stale":
+                sensors[key] = f"stale, last {reading.value} {reading.age_s:.0f} s ago"
+            else:
+                sensors[key] = "no reading"
         active = [run for run in self.runs.values() if run.status == "running"]
-        state["runs"] = [run.view() for run in (*active, *self._completed_runs()[-3:])]
-        for robot in state["robots"]:
-            robot.pop("joints")
-            robot["skills"] = [s["name"] for s in robot["skills"]]
-        return state
+        finished = [run for run in self._completed_runs()[-3:] if run.finished_seq > since]
+        return {
+            "goal": self.describe_site()["goal"],
+            "revision": self.world_revision,
+            "cursor": self.cursor,
+            "robots": {
+                key: {
+                    "online": r.online,
+                    "mode": r.manifest.mode,
+                    "pose_xy_yaw": r.pose,
+                    "in_zones": sorted(r.occupied_zones),
+                    "task": working.get(key),
+                }
+                for key, r in self.robots.items()
+            },
+            "sensors": sensors,
+            "entities": [e.model_dump(exclude_defaults=True) for e in self.entities.values()],
+            "zone_holders": {z: sorted(h) for z, h in self.zone_holders().items()},
+            "entry_denied": dict(self._denials),
+            "quarantine": self.quarantine,
+            "runs": [run.brief() for run in (*active, *finished)],
+        }

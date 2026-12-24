@@ -1,0 +1,23 @@
+{
+  "name": "Example workshop",
+  "goal": "Bring the cart to the press once the press has cooled down.",
+  "zones": [
+    { "id": "dock", "label": "Dock", "rect": [-1, -1, 1, 1] },
+    { "id": "store", "label": "Store", "rect": [5, -1, 7, 1] },
+    { "id": "press", "label": "Press", "rect": [5, 3, 7, 5] }
+  ],
+  "sensors": [
+    {
+      "id": "press_temp",
+      "label": "Press surface temperature",
+      "unit": "C",
+      "zone": "press",
+      "max_age_s": 60,
+      "alarm_above": 60
+    }
+  ],
+  "interlocks": [{ "zone": "press", "sensors": ["press_temp"], "below": 60 }],
+  "documents": [
+    { "id": "workshop_rules", "title": "Workshop rules", "text": "Nothing may enter the press area while the press is above 60 C." }
+  ]
+}

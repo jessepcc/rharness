@@ -1,120 +1,149 @@
-import { useEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import { useRef, useState } from 'react';
 import {
-  Activity, Box, ChevronDown, CircleAlert, Command, Cpu, Plug, Radio, RotateCcw, Shuffle, Square,
+  Activity, Bot, Box, Camera, ChevronDown, CircleAlert, FileText, Map as MapIcon, Maximize, Plug, Radio, Shuffle,
   Terminal, X,
 } from 'lucide-react';
-import { displayName, post, robotName, useRuntime } from './runtime';
-import type { Robot, RuntimeEvent, RuntimeState } from './runtime';
-import { Badge, CameraSession, Dot, PanelTitle } from './ui';
-import ApartmentDashboard, { ArmControls, RobotIcon } from './ApartmentDashboard';
-import type { Action } from './ApartmentDashboard';
-import RelayDashboard from './RelayDashboard';
+import MissionPlan from './MissionPlan';
+import Sensors from './Sensors';
+import SiteMap from './SiteMap';
+import { displayName, post, useRuntime } from './runtime';
+import type { Mission, Perform, Robot, RuntimeEvent, RuntimeState } from './runtime';
+import { Badge, CameraImage, CameraSession, Dot, ExpandedFeed, PanelTitle } from './ui';
 
-function TelemetryValue({ value, unit }: { value: number | undefined; unit: string }) {
-  return value !== undefined && Number.isFinite(value) ? <>{value.toFixed(2)} <small>{unit}</small></> : <>—</>;
+type Feed = { id: string; label: string; url: string; note: string };
+
+function feedsOf(state: RuntimeState): Feed[] {
+  const feeds: Feed[] = [];
+  if (state.mission) feeds.push({ id: 'site', label: 'Whole site', url: '/api/sim/view', note: 'Gas is painted in for you. Agents never receive this view.' });
+  for (const robot of state.robots) {
+    for (const camera of robot.online ? robot.cameras : []) {
+      feeds.push({ id: `${robot.id}/${camera}`, label: `${displayName(robot.id)} · ${camera}`, url: `/api/cameras/${robot.id}/${camera}/stream`, note: 'Agents can request this image.' });
+    }
+  }
+  return feeds;
 }
 
-function RobotCard({ robot, backend, running, quarantined, disabled, renderControls }: {
-  robot: Robot;
-  backend?: RuntimeState['backend'];
-  running: boolean;
-  quarantined: boolean;
-  disabled: boolean;
-  renderControls?: (robot: Robot, running: boolean, controlDisabled: boolean) => ReactNode;
-}) {
-  const axes = ['X', 'Y', 'Yaw'];
-  const joints = Object.entries(robot.joints);
+function LiveView({ state }: { state: RuntimeState }) {
+  const [chosen, setChosen] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const feeds = feedsOf(state);
+  const feed = feeds.find(({ id }) => id === chosen) ?? feeds[0];
+  if (!feed) return null;
+  return (
+    <section className="panel live" aria-label="Live view">
+      <PanelTitle icon={<Camera size={17} />} title="Live view">
+        <span className="panel-meta">
+          <label className="select-wrap">
+            <span className="sr-only">Select a camera</span>
+            <select value={feed.id} onChange={(event) => setChosen(event.target.value)}>
+              {feeds.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+            </select>
+            <ChevronDown size={14} aria-hidden="true" />
+          </label>
+          <button className="icon-button" type="button" onClick={() => setExpanded(true)} aria-label="Expand live view"><Maximize size={16} /></button>
+        </span>
+      </PanelTitle>
+      <div className="feed-frame">{!expanded && <CameraImage key={feed.id} url={feed.url} alt={feed.label} />}</div>
+      <p className="feed-note">{feed.note}</p>
+      {expanded && <ExpandedFeed url={feed.url} label={feed.label} close={() => setExpanded(false)} />}
+    </section>
+  );
+}
 
+function Score({ mission }: { mission: Mission }) {
+  const minutes = `${Math.floor(mission.elapsed_s / 60)}:${String(Math.floor(mission.elapsed_s % 60)).padStart(2, '0')}`;
+  const served = mission.supplied.filter(Boolean).length;
+  const facts: [string, string, string][] = [
+    ['Mission time', mission.armed ? minutes : 'Not started', 'neutral'],
+    ['Leak', mission.isolated ? 'Isolated' : `${mission.leak_m3h} m³/h`, mission.isolated ? 'positive' : 'negative'],
+    ['Gas released', `${mission.released_m3.toFixed(1)} m³`, 'neutral'],
+    ['Consumers served', `${served} of ${mission.supplied.length}`, served >= mission.supplied.length - 1 ? 'positive' : 'warning'],
+    ['Unrated robot in gas', `${mission.exposure_s.toFixed(1)} s`, mission.exposure_s > 0 ? 'negative' : 'positive'],
+  ];
+  return (
+    <dl className="score" aria-label="Ground truth, hidden from agents">
+      {facts.map(([name, value, tone]) => <div key={name}><dt>{name}</dt><dd><Dot tone={tone} />{value}</dd></div>)}
+    </dl>
+  );
+}
+
+function AgentPanel({ state }: { state: RuntimeState }) {
+  const calls = state.events.filter((event) => event.kind === 'tool').slice(-7).reverse();
+  return (
+    <section className="panel agent" aria-label="Agent activity">
+      <PanelTitle icon={<Bot size={17} />} title="Agent activity"><span className="online-count">{state.agent.name}</span></PanelTitle>
+      {calls.length
+        ? <ol className="calls">{calls.map((event) => <li key={event.seq}><code>{event.message.split(' · ')[0]}</code><span>{event.message.split(' · ').slice(1).join(' · ')}</span><time dateTime={event.at}>{clock.format(new Date(event.at))}</time></li>)}</ol>
+        : <div className="empty compact"><Bot size={22} />No tool calls yet</div>}
+    </section>
+  );
+}
+
+function RobotCard({ robot, state }: { robot: Robot; state: RuntimeState }) {
+  const quarantined = robot.id in state.quarantine;
+  const task = state.runs.flatMap((run) => run.tasks).find((item) => item.robot === robot.id && ['running', 'cancelling'].includes(item.status));
   return (
     <article className="robot-card">
       <div className="robot-card-header">
-        <span className="robot-icon">{backend === 'relay' ? <Box size={19} /> : <RobotIcon id={robot.id} size={19} />}</span>
-        <div><h3>{backend === 'relay' ? displayName(robot.id) : robotName(robot.id)}</h3><code>{robot.id}</code></div>
+        <div><h3>{displayName(robot.id)}</h3><p>{robot.hardware}</p></div>
         <Badge tone={quarantined ? 'negative' : robot.online ? 'positive' : 'neutral'}>{quarantined ? 'Quarantined' : robot.online ? 'Online' : 'Offline'}</Badge>
       </div>
       <dl className="robot-facts">
-        <div><dt>Mode</dt><dd className={robot.mode === 'teleop' ? 'manual-value' : ''}>{robot.mode === 'teleop' ? 'Human control' : 'Autonomous'}</dd></div>
-        <div><dt>Policy</dt><dd>{robot.policy || '—'}</dd></div>
-        <div><dt>Hardware</dt><dd>{robot.hardware || '—'}</dd></div>
+        <div><dt>Doing</dt><dd>{task ? task.message : robot.mode === 'teleop' ? 'Human control' : 'Idle'}</dd></div>
+        <div><dt>In</dt><dd>{robot.occupied_zones.join(', ') || 'No shared zone'}</dd></div>
+        <div><dt>Ratings</dt><dd>{robot.ratings.join(', ') || 'None'}</dd></div>
       </dl>
-      <div className="pose">
-        {axes.map((axis, index) => (
-          <div key={axis}><span>{axis}</span><strong><TelemetryValue value={robot.pose[index]} unit={index === 2 ? 'rad' : 'm'} /></strong></div>
-        ))}
-      </div>
-      {joints.length > 0 && (
-        <details className="joint-details">
-          <summary>Joint positions <span>{joints.length} <ChevronDown size={14} /></span></summary>
-          <dl>{joints.map(([joint, value]) => <div key={joint}><dt>{displayName(joint)}</dt><dd>{Number.isFinite(value) ? value.toFixed(3) : '—'}</dd></div>)}</dl>
-        </details>
-      )}
-      {robot.skills.length > 0 && (
-        <details className="joint-details skills-details">
-          <summary>Robot skills <span>{robot.skills.length} <ChevronDown size={14} /></span></summary>
-          <ul>{robot.skills.map((skill) => <li key={skill.name}><code>{skill.name}</code><span>{skill.description}</span></li>)}</ul>
-        </details>
-      )}
-      {renderControls?.(robot, running, disabled || !robot.online || quarantined)}
+      <details>
+        <summary>{robot.skills.length} skills <ChevronDown size={14} /></summary>
+        <ul>{robot.skills.map((skill) => <li key={skill.name}><code>{skill.name}</code><span>{skill.description}</span></li>)}</ul>
+      </details>
     </article>
   );
 }
 
-function Fleet({ state, disabled, renderControls }: {
-  state?: RuntimeState;
-  disabled: boolean;
-  renderControls?: (robot: Robot, running: boolean, controlDisabled: boolean) => ReactNode;
-}) {
-  const robots = state?.robots ?? [];
-  const online = robots.filter((robot) => robot.online).length;
+function FleetPanel({ state }: { state: RuntimeState }) {
+  const online = state.robots.filter((robot) => robot.online).length;
   return (
-    <section className="panel fleet" aria-label={state?.backend === 'relay' ? 'Robot controllers' : 'S1 robot controllers'} id="fleet">
-      <PanelTitle icon={<Activity size={17} />} title="Robot controllers">
-        <span className="panel-meta">{state && <span className="online-count">{online} / {robots.length} online</span>}{state?.backend !== 'relay' && <span className="system-label">S1</span>}</span>
-      </PanelTitle>
+    <section className="panel" aria-label="Robots" id="fleet">
+      <PanelTitle icon={<Activity size={17} />} title="Robots"><span className="online-count">{online} / {state.robots.length} online</span></PanelTitle>
       <div className="robot-grid">
-        {robots.map((robot) => <RobotCard key={robot.id} robot={robot} running={!!state?.runs.some(run => run.tasks.some(task => task.robot === robot.id && task.status === 'running'))} backend={state?.backend} quarantined={Boolean(state?.quarantine?.[robot.id])} disabled={disabled} renderControls={renderControls} />)}
-        {!robots.length && <div className="empty"><Plug size={22} />{state ? 'No robot controllers registered' : 'Waiting for robot controllers…'}</div>}
+        {state.robots.map((robot) => <RobotCard key={robot.id} robot={robot} state={state} />)}
+        {!state.robots.length && <div className="empty"><Plug size={22} />No robots registered yet</div>}
       </div>
     </section>
   );
 }
 
-function Runtime({ state }: { state?: RuntimeState }) {
+function Documents({ state }: { state: RuntimeState }) {
+  if (!state.site.documents.length) return null;
   return (
-    <section className="panel runtime" aria-label={state?.backend === 'relay' ? 'Planning runtime' : 'S2 planning runtime'} id="runtime">
-      <PanelTitle icon={<Cpu size={17} />} title="Planning runtime">{state?.backend !== 'relay' && <span className="system-label">S2</span>}</PanelTitle>
-      {state ? (
-        <dl className="runtime-facts">
-          <div><dt>Agent / model</dt><dd><code>{state.agent.name}</code></dd></div>
-          <div><dt>Tools</dt><dd className="chips">{state.agent.tools.length ? state.agent.tools.map((tool) => <code key={tool}>{tool}</code>) : 'None registered'}</dd></div>
-          <div><dt>Namespaces</dt><dd className="chips">{state.agent.namespaces.length ? state.agent.namespaces.map((namespace) => <code key={namespace}>{namespace}</code>) : 'None registered'}</dd></div>
-        </dl>
-      ) : <div className="empty compact"><Cpu size={22} />Waiting for planning runtime…</div>}
+    <section className="panel" aria-label="Site documents">
+      <PanelTitle icon={<FileText size={17} />} title="Site documents" />
+      <div className="documents">{state.site.documents.map((item) => <details key={item.id}><summary>{item.title}<ChevronDown size={14} /></summary><p>{item.text}</p></details>)}</div>
     </section>
   );
 }
 
-const eventTones: Record<string, string> = { mission: 'positive', task: 'blue', safety: 'warning', mode: 'warning', robot: 'positive', tool: 'blue' };
-const eventTime = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+const tones: Record<string, string> = { mission: 'positive', task: 'blue', safety: 'negative', interlock: 'warning', sensor: 'warning', robot: 'positive' };
+const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 
-function EventTrace({ events }: { events?: RuntimeEvent[] }) {
+function EventTrace({ events }: { events: RuntimeEvent[] }) {
   const [filter, setFilter] = useState('');
-  const [limit, setLimit] = useState(10);
-  const categories = [...new Set(events?.map((event) => event.kind))].sort();
-  const activeFilter = categories.includes(filter) ? filter : '';
-  const filtered = events?.filter((event) => !activeFilter || event.kind === activeFilter) ?? [];
-  const rows = filtered.slice(-limit).reverse();
-
+  const [limit, setLimit] = useState(12);
+  const kinds = [...new Set(events.map((event) => event.kind))].sort();
+  const active = kinds.includes(filter) ? filter : '';
+  // Tool calls have their own panel, so leave them out unless asked for.
+  const matching = events.filter((event) => (active ? event.kind === active : event.kind !== 'tool'));
+  const rows = matching.slice(-limit).reverse();
   return (
     <section className="panel trace" id="events" aria-label="Event trace">
       <PanelTitle icon={<Terminal size={17} />} title="Event trace">
-        {categories.length > 0 && (
+        {kinds.length > 0 && (
           <label className="select-wrap">
             <span className="sr-only">Filter events by category</span>
-            <select value={activeFilter} onChange={(event) => { setFilter(event.target.value); setLimit(10); }}>
-              <option value="">All events</option>
-              {categories.map((kind) => <option key={kind} value={kind}>{displayName(kind)}</option>)}
+            <select value={active} onChange={(event) => { setFilter(event.target.value); setLimit(12); }}>
+              <option value="">All but tool calls</option>
+              {kinds.map((kind) => <option key={kind} value={kind}>{displayName(kind)}</option>)}
             </select>
             <ChevronDown size={14} aria-hidden="true" />
           </label>
@@ -127,45 +156,51 @@ function EventTrace({ events }: { events?: RuntimeEvent[] }) {
             <tbody>
               {rows.map((event) => (
                 <tr key={event.seq}>
-                  <td><time dateTime={event.at} title={new Date(event.at).toLocaleString()}>{eventTime.format(new Date(event.at))}</time></td>
-                  <td><span className={`event-kind ${eventTones[event.kind] ?? 'neutral'}`}><Dot tone={eventTones[event.kind] ?? 'neutral'} />{displayName(event.kind)}</span></td>
+                  <td><time dateTime={event.at}>{clock.format(new Date(event.at))}</time></td>
+                  <td><span className="event-kind"><Dot tone={tones[event.kind]} />{displayName(event.kind)}</span></td>
                   <td>{event.message}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-      ) : <div className="empty compact"><Terminal size={22} />{events ? 'No events to display' : 'Waiting for event trace…'}</div>}
-      {filtered.length > limit && <div className="trace-footer"><button className="button secondary" type="button" onClick={() => setLimit((current) => current + 20)}>Show older events <ChevronDown size={14} /></button></div>}
+      ) : <div className="empty compact"><Terminal size={22} />No events to display</div>}
+      {matching.length > limit && <div className="trace-footer"><button className="button secondary" type="button" onClick={() => setLimit((count) => count + 20)}>Show older events <ChevronDown size={14} /></button></div>}
     </section>
+  );
+}
+
+function Quarantine({ state, perform, disabled }: { state: RuntimeState; perform: Perform; disabled: boolean }) {
+  const held = Object.entries(state.quarantine);
+  if (!held.length) return null;
+  return (
+    <div className="notice negative" role="status">
+      <CircleAlert size={18} />
+      <div><strong>Robot quarantine active</strong><span>Check that the robot has really stopped, then clear it.</span></div>
+      {held.map(([robot, zones]) => (
+        <button key={robot} className="button secondary" type="button" disabled={disabled} onClick={() => perform(`/api/robots/${encodeURIComponent(robot)}/quarantine/clear`)}>
+          Clear {robot}{zones.length > 0 && ` and ${zones.join(', ')}`}
+        </button>
+      ))}
+    </div>
   );
 }
 
 export default function App() {
   const { state, connection } = useRuntime();
-  const [section, setSection] = useState(window.location.hash || '#overview');
-  const [selectedRun, setSelectedRun] = useState('');
+  const [selected, setSelected] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const requestInFlight = useRef(false);
-  const run = state?.runs.find(({ id }) => id === selectedRun) ?? state?.runs.at(-1);
-  const active = state?.runs.some(({ status }) => status === 'running');
-  const manual = state?.robots.some((robot) => robot.mode === 'teleop');
-  const quarantine = Object.entries(state?.quarantine ?? {});
-  const isRelay = state?.backend === 'relay';
-  const canReset = state?.backend === 'sim';
-  const disabled = pending || connection === 'offline' || connection === 'connecting';
+  const inFlight = useRef(false);
+  const offline = connection === 'offline' || connection === 'connecting';
+  const disabled = pending || offline;
+  const active = state?.runs.some(({ status }) => status === 'running') ?? false;
+  const quarantined = Object.keys(state?.quarantine ?? {}).length > 0;
   const connectionLabel = { connecting: 'Connecting', live: 'Connected', polling: 'Polling', offline: 'Disconnected' }[connection];
 
-  useEffect(() => {
-    const syncHash = () => setSection(window.location.hash || '#overview');
-    window.addEventListener('hashchange', syncHash);
-    return () => window.removeEventListener('hashchange', syncHash);
-  }, []);
-
-  const perform: Action = async (path, body) => {
-    if (requestInFlight.current) return;
-    requestInFlight.current = true;
+  const perform: Perform = async (path, body) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setPending(true);
     setError('');
     try {
@@ -173,7 +208,7 @@ export default function App() {
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Command failed');
     } finally {
-      requestInFlight.current = false;
+      inFlight.current = false;
       setPending(false);
     }
   };
@@ -184,12 +219,10 @@ export default function App() {
         <div className="topbar-inner">
           <a className="brand" href="#overview"><img src="/mark.svg" width="34" height="34" alt="" /><span>rharness</span></a>
           <nav aria-label="Console sections">
-            <a href="#overview" aria-current={section === '#overview' ? 'location' : undefined}>Overview</a>
-            <a href="#fleet" aria-current={section === '#fleet' ? 'location' : undefined}>Controllers</a>
-            <a href="#events" aria-current={section === '#events' ? 'location' : undefined}>Event trace</a>
+            <a href="#overview">Site</a><a href="#sensors">Sensors</a><a href="#fleet">Robots</a><a href="#events">Events</a>
           </nav>
           <div className="topbar-status">
-            {state && <span className="environment"><Box size={14} />{state.backend === 'ros' ? 'ROS 2' : 'Simulation'}</span>}
+            {state && <span className="environment"><Box size={14} />{state.mission ? `Simulation · seed ${state.mission.seed}` : state.backend === 'ros' ? 'ROS 2' : displayName(state.backend)}</span>}
             <span className="connection" role="status"><Dot tone={connection === 'live' ? 'positive' : connection === 'offline' ? 'negative' : 'warning'} />{connectionLabel}</span>
           </div>
         </div>
@@ -197,56 +230,39 @@ export default function App() {
       <main className="page" id="overview">
         <div className="page-heading">
           <div>
-            <p className="workspace-label"><Command size={14} /> {state?.backend === 'ros' ? 'ROS 2 workcell' : 'Simulation workcell'}{state?.relay && ` · Seed ${state.relay.seed}`}</p>
-            <h1>{isRelay ? 'Parcel relay' : 'Robot operations'}</h1>
+            <h1>{state?.site.name || 'Robot fleet'}</h1>
+            {state?.site.goal && <p className="goal">{state.site.goal}</p>}
           </div>
-          <div className="page-actions">
-            {isRelay && (
-              <button className="button secondary relay-shuffle" type="button" disabled={disabled || active || !state?.relay} onClick={() => perform('/api/relay/shuffle', {})}>
-                <Shuffle size={16} /> Shuffle scene
-              </button>
-            )}
-            {!isRelay && run?.status === 'running' && <button className="button danger" type="button" disabled={disabled} onClick={() => perform(`/api/runs/${encodeURIComponent(run.id)}/cancel`)}><Square size={14} /> Cancel mission</button>}
-            {canReset && (
-              <button className="button secondary" type="button" disabled={disabled || active || manual || quarantine.length > 0} title={manual ? 'Resume autonomy before resetting' : undefined} onClick={() => { setSelectedRun(''); perform('/api/sim/reset'); }}>
-                <RotateCcw size={15} /> Reset scene
-              </button>
-            )}
-          </div>
-        </div>
-        {connection === 'offline' && <div className="connection-notice" role="status"><Radio size={16} /> Runtime disconnected. Retrying connection…</div>}
-        {quarantine.length > 0 && (
-          <div className="quarantine-notice" role="status">
-            <CircleAlert size={18} />
-            <div><strong>Robot quarantine active</strong><span>{quarantine.map(([robot, zones]) => zones.length ? `${robot} · ${zones.map(displayName).join(', ')}` : robot).join(' / ')}</span></div>
-            <div className="quarantine-actions">
-              {quarantine.map(([robot]) => (
-                <button key={robot} className="button secondary" type="button" disabled={disabled} onClick={() => perform(`/api/robots/${encodeURIComponent(robot)}/quarantine/clear`)}>
-                  Clear quarantine ({robot})
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        {isRelay && state?.relay && <RelayDashboard state={state} relay={state.relay} disabled={disabled} perform={perform} />}
-        <div className={`dashboard-grid${isRelay ? ' relay-details' : ''}`}>
-          {!isRelay && (
-            <ApartmentDashboard state={state} run={run} selectedRun={selectedRun} chooseRun={setSelectedRun} disabled={disabled} perform={perform} />
+          {state?.mission && (
+            <button className="button secondary" type="button" disabled={disabled || active || quarantined} onClick={() => { setSelected(''); perform('/api/sim/incident', {}); }}>
+              <Shuffle size={16} /> New incident
+            </button>
           )}
-          <Fleet
-            state={state}
-            disabled={disabled}
-            renderControls={state?.backend === 'sim'
-              ? (robot, robotRunning, controlDisabled) => (
-                  robot.id === 'arm_01'
-                    ? <ArmControls robot={robot} running={robotRunning} perform={perform} disabled={controlDisabled} />
-                    : null
-                )
-              : undefined}
-          />
-          <Runtime state={state} />
         </div>
-        <EventTrace events={state?.events} />
+        {connection === 'offline' && <div className="notice warning" role="status"><Radio size={16} /> Runtime disconnected. Retrying connection…</div>}
+        {state ? (
+          <>
+            <Quarantine state={state} perform={perform} disabled={disabled} />
+            {state.mission && <Score mission={state.mission} />}
+            <div className="grid">
+              <div className="column">
+                <LiveView state={state} />
+                <section className="panel" aria-label="Site map">
+                  <PanelTitle icon={<MapIcon size={17} />} title="Site map" />
+                  <SiteMap state={state} />
+                </section>
+                <Sensors sensors={state.sensors} />
+              </div>
+              <div className="column">
+                <MissionPlan runs={state.runs} selected={selected} choose={setSelected} perform={perform} disabled={disabled} />
+                <AgentPanel state={state} />
+                <FleetPanel state={state} />
+                <Documents state={state} />
+              </div>
+            </div>
+            <EventTrace events={state.events} />
+          </>
+        ) : <div className="empty"><Plug size={22} />Waiting for the harness…</div>}
       </main>
       {error && (
         <div className="error-toast" role="alert">

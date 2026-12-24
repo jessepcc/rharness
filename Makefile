@@ -2,12 +2,15 @@ PYTHON ?= python3
 PY := .venv/bin/python
 SPEED ?= 1
 
-.PHONY: demo apartment setup web wheel packaging-check test check ros
+.PHONY: demo example bench setup web wheel packaging-check test check ros
 demo: setup web
-	$(PY) -m rharness --backend relay --speed $(SPEED) $(if $(SEED),--seed $(SEED))
+	$(PY) -m rharness --speed $(SPEED) $(if $(SEED),--seed $(SEED)) $(if $(FLEET),--fleet $(FLEET))
 
-apartment: setup web
-	$(PY) -m rharness --backend sim --speed $(SPEED)
+example: setup web
+	$(PY) -m rharness --backend examples.custom_robot:CartBackend --site examples/site.json
+
+bench: setup
+	$(PY) -m benchmarks.run --seeds 0-31 --evidence --out benchmark-results/reference
 
 setup: .venv/.installed
 .venv/.installed: pyproject.toml
@@ -29,7 +32,7 @@ wheel: setup web
 		mkdir -p "$$temp/project/rharness" "$$temp/wheels"; \
 		cp pyproject.toml README.md LICENSE "$$temp/project/"; \
 		cp rharness/*.py "$$temp/project/rharness/"; \
-		cp -R rharness/assets "$$temp/project/rharness/"; \
+		cp -R rharness/sim "$$temp/project/rharness/"; \
 		mkdir -p "$$temp/project/rharness/web"; \
 		cp -R web/dist "$$temp/project/rharness/web/"; \
 		$(PY) -m pip wheel --no-deps "$$temp/project" --wheel-dir "$$temp/wheels"; \
@@ -43,8 +46,8 @@ test: setup
 
 check: setup web
 	npm --prefix web test
-	.venv/bin/ruff check rharness tests benchmarks scripts ros2/src
-	.venv/bin/ruff format --check rharness tests benchmarks scripts ros2/src
+	.venv/bin/ruff check rharness tests benchmarks examples scripts ros2/src
+	.venv/bin/ruff format --check rharness tests benchmarks examples scripts ros2/src
 	$(PY) -m pytest --cov=rharness --cov-report=term-missing
 
 ros: web

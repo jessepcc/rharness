@@ -1,0 +1,42 @@
+<mujoco model="drone">
+  <!-- Quadrotor flown by four thrust actuators, with a stabilized downward camera. -->
+  <default><geom contype="0" conaffinity="0" group="1" mass="0"/></default>
+  <asset>
+    <material name="shell" rgba=".2 .36 .85 1" specular=".6" shininess=".7"/>
+    <material name="dark" rgba=".12 .13 .16 1" specular=".4"/>
+    <material name="rotor" rgba=".25 .3 .38 .28"/>
+    <material name="lens" rgba=".03 .05 .08 1" specular="1" shininess="1"/>
+  </asset>
+  <worldbody>
+    <body name="base" pos="0 0 .16">
+      <freejoint name="root"/>
+      <inertial pos="0 0 0" mass="2.4" diaginertia=".045 .045 .08"/>
+      <geom type="ellipsoid" size=".2 .13 .07" material="shell"/>
+      <geom type="box" size=".1 .07 .02" pos="-.02 0 .065" material="dark"/>
+      <geom type="capsule" size=".016" fromto="-.3 -.3 .02 .3 .3 .02" material="dark"/>
+      <geom type="capsule" size=".016" fromto="-.3 .3 .02 .3 -.3 .02" material="dark"/>
+      <geom type="cylinder" size=".03 .035" pos=".3 .3 .04" material="dark"/>
+      <geom type="cylinder" size=".03 .035" pos="-.3 .3 .04" material="dark"/>
+      <geom type="cylinder" size=".03 .035" pos="-.3 -.3 .04" material="dark"/>
+      <geom type="cylinder" size=".03 .035" pos=".3 -.3 .04" material="dark"/>
+      <geom type="cylinder" size=".22 .004" pos=".3 .3 .08" material="rotor"/>
+      <geom type="cylinder" size=".22 .004" pos="-.3 .3 .08" material="rotor"/>
+      <geom type="cylinder" size=".22 .004" pos="-.3 -.3 .08" material="rotor"/>
+      <geom type="cylinder" size=".22 .004" pos=".3 -.3 .08" material="rotor"/>
+      <geom type="capsule" size=".012" fromto="-.16 .16 -.15 .16 .16 -.15" material="dark" contype="1" conaffinity="1"/>
+      <geom type="capsule" size=".012" fromto="-.16 -.16 -.15 .16 -.16 -.15" material="dark" contype="1" conaffinity="1"/>
+      <geom type="capsule" size=".01" fromto="0 .06 -.03 0 .16 -.15" material="dark"/>
+      <geom type="capsule" size=".01" fromto="0 -.06 -.03 0 -.16 -.15" material="dark"/>
+      <geom type="sphere" size=".045" pos=".09 0 -.08" material="lens"/>
+      <camera name="down" pos=".09 0 -.12" xyaxes="1 0 0 0 1 0" fovy="58"/>
+      <site name="r0" pos=".3 .3 .08"/><site name="r1" pos="-.3 .3 .08"/>
+      <site name="r2" pos="-.3 -.3 .08"/><site name="r3" pos=".3 -.3 .08"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <general name="r0" site="r0" gear="0 0 1 0 0 -.02" ctrllimited="true" ctrlrange="0 14"/>
+    <general name="r1" site="r1" gear="0 0 1 0 0 .02" ctrllimited="true" ctrlrange="0 14"/>
+    <general name="r2" site="r2" gear="0 0 1 0 0 -.02" ctrllimited="true" ctrlrange="0 14"/>
+    <general name="r3" site="r3" gear="0 0 1 0 0 .02" ctrllimited="true" ctrlrange="0 14"/>
+  </actuator>
+</mujoco>

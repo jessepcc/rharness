@@ -13,6 +13,8 @@ from PIL import Image
 from rharness import ros
 from rharness.contracts import Manifest, Skill, StopUnconfirmed
 from rharness.fleet import Fleet
+from rharness.sensors import SensorSource
+from rharness.site import Interlock, Site, Zone
 
 
 class _Goal:
@@ -32,7 +34,9 @@ class _Goal:
             self.result.set_result(
                 SimpleNamespace(
                     status=5,
-                    result=SimpleNamespace(success=False, summary="Cancelled", image_uri=""),
+                    result=SimpleNamespace(
+                        success=False, summary="Cancelled", data_json="", image_jpeg=b""
+                    ),
                 )
             )
 
@@ -258,3 +262,71 @@ async def test_no_ros_goal_sent_without_discovery():
     result = await backend.execute("arm_01", "sort_blocks", {}, 1, lambda *_: None, asyncio.Event())
     assert not result.success
     assert not client.sent.is_set()
+
+
+def _backend_with_fleet():
+    backend = ros.RosBackend()
+    backend._loop = asyncio.get_running_loop()
+    backend._fleet = Fleet(backend)
+    backend._msg_image = backend._qos_sensor = object()
+    return backend, backend._fleet
+
+
+async def test_a_site_and_its_readings_arrive_over_topics():
+    backend, fleet = _backend_with_fleet()
+    topics, destroyed = [], []
+    backend._node = SimpleNamespace(
+        create_subscription=lambda _type, topic, _cb, _qos: topics.append(topic) or topic,
+        destroy_subscription=destroyed.append,
+    )
+    site = Site(
+        name="Plant",
+        zones=[Zone(id="cell_a", label="Cell A")],
+        sensors=[
+            SensorSource(id="gas_a", label="Gas in cell A", unit="%LEL"),
+            SensorSource(id="cctv", kind="camera", label="Overview"),
+        ],
+        interlocks=[Interlock(zone="cell_a", sensors=["gas_a"], below=10)],
+    )
+    backend._on_site(SimpleNamespace(data="{"))
+    backend._on_site(SimpleNamespace(data=site.model_dump_json()))
+    await asyncio.sleep(0)
+    assert topics == ["/rharness/sensors/cctv/image_raw"]
+    assert "cell_a" in fleet.state()["entry"]
+
+    readings = [
+        {"id": "gas_a", "value": 3.0, "captured_at": time.time()},
+        {"id": "unknown", "value": 1.0},
+        {"id": "gas_a", "value": "high"},
+        "not a reading",
+    ]
+    backend._on_readings(SimpleNamespace(data="not json"))
+    backend._on_readings(SimpleNamespace(data=json.dumps(readings)))
+    frame = SimpleNamespace(encoding="rgb8", width=2, height=1, step=6, data=bytes(6))
+    backend._on_fixed_image("cctv", frame)
+    await asyncio.sleep(0)
+    assert fleet.sensors.read("gas_a").value == 3.0
+    assert fleet.sensors.read("cctv").jpeg.startswith(b"\xff\xd8")
+
+    # The latched site repeats. Reinstalling it would forget every reading.
+    backend._on_site(SimpleNamespace(data=site.model_dump_json()))
+    await asyncio.sleep(0)
+    assert fleet.sensors.read("gas_a").value == 3.0
+
+    bare = site.model_copy(update={"sensors": site.sensors[:1]})
+    backend._on_site(SimpleNamespace(data=bare.model_dump_json()))
+    assert destroyed == ["/rharness/sensors/cctv/image_raw"]
+
+
+@pytest.mark.parametrize(
+    ("text", "data"),
+    [
+        ('{"peak_lel": 12.5}', {"peak_lel": 12.5}),
+        ("", {}),
+        ("[1]", {}),
+        ("{", {}),
+        ('{"x": NaN}', {}),
+    ],
+)
+def test_measurements_from_a_robot_are_checked_before_use(text, data):
+    assert ros._to_data(text) == data

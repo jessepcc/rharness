@@ -1,10 +1,11 @@
-"""Optional ROS 2 transport with dynamic robot, camera and entity discovery."""
+"""Optional ROS 2 transport: discovers robots, cameras, site sensors and entities on the graph."""
 
 from __future__ import annotations
 
 import asyncio
 import io
 import json
+import logging
 import math
 import re
 import threading
@@ -14,6 +15,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from .contracts import Entity, Manifest, Result, StopUnconfirmed
+from .site import Site
 
 if TYPE_CHECKING:
     from .fleet import Fleet
@@ -21,11 +23,16 @@ if TYPE_CHECKING:
 
 ENVIRONMENT_TOPIC = "/rharness/environment_changed"
 ENTITIES_TOPIC = "/rharness/entities"
+SITE_TOPIC = "/rharness/site"
+READINGS_TOPIC = "/rharness/readings"
 
 _MANIFEST_TOPIC_RE = re.compile(r"^/([a-zA-Z][a-zA-Z0-9_]{0,62})/s1_manifest$")
 _CANCEL_GRACE_S = 3.0
 _MANIFEST_MAX_AGE_S = 10.0
 _MAX_PAYLOAD_BYTES = 65536
+_MAX_SITE_BYTES = 1024 * 1024
+
+_log = logging.getLogger(__name__)
 
 
 class _CancellationRequested(Exception):
@@ -64,6 +71,38 @@ async def _wait_for_ros(future, cancellation, deadline):
     raise TimeoutError
 
 
+def _to_jpeg(message) -> bytes | None:
+    """Encode a well-formed ``rgb8`` image message, or return None."""
+    from PIL import Image
+
+    width, height = message.width, message.height
+    if message.encoding != "rgb8" or not 0 < width <= 4096 or not 0 < height <= 4096:
+        return None
+    if message.step < width * 3 or len(message.data) != message.step * height:
+        return None
+    try:
+        image = Image.frombytes(
+            "RGB", (width, height), bytes(message.data), "raw", "RGB", message.step, 1
+        )
+        with io.BytesIO() as output:
+            image.save(output, format="JPEG", quality=85)
+            return output.getvalue()
+    except (ValueError, OSError):
+        return None
+
+
+def _to_data(text: str) -> dict:
+    """Measurements are optional evidence, so a malformed payload is dropped, not trusted."""
+    if not text or len(text) > _MAX_PAYLOAD_BYTES:
+        return {}
+    try:
+        data = json.loads(text)
+        json.dumps(data, allow_nan=False)
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 class RosBackend:
     """Bridge ROS callbacks to the asyncio thread that owns the fleet."""
 
@@ -88,6 +127,8 @@ class RosBackend:
         self._clients: dict[str, object] = {}
         self._subs: list[object] = []
         self._camera_subs: dict[tuple[str, str], object] = {}
+        self._fixed_camera_subs: dict[str, object] = {}
+        self._site_text = ""
         self._heard_at: dict[str, float] = {}
 
     async def start(self, fleet: Fleet):
@@ -138,6 +179,14 @@ class RosBackend:
             )
             self._subs.append(
                 self._node.create_subscription(String, ENTITIES_TOPIC, self._on_entities, 10)
+            )
+            self._subs.append(
+                self._node.create_subscription(
+                    String, SITE_TOPIC, self._on_site, self._qos_manifest
+                )
+            )
+            self._subs.append(
+                self._node.create_subscription(String, READINGS_TOPIC, self._on_readings, 10)
             )
             self._discover_robots()
             self._discovery_timer = self._node.create_timer(
@@ -218,6 +267,10 @@ class RosBackend:
             for sub in self._camera_subs.values():
                 self._node.destroy_subscription(sub)
             self._camera_subs.clear()
+            for sub in self._fixed_camera_subs.values():
+                self._node.destroy_subscription(sub)
+            self._fixed_camera_subs.clear()
+            self._site_text = ""
             for sub in self._subs:
                 self._node.destroy_subscription(sub)
             self._subs.clear()
@@ -318,23 +371,62 @@ class RosBackend:
             if all(math.isfinite(value) for value in pose):
                 self._deliver(self._fleet.observe, robot, pose=pose)
 
-    def _on_image(self, robot, camera, message):
-        from PIL import Image
-
-        width, height = message.width, message.height
-        if message.encoding != "rgb8" or not 0 < width <= 4096 or not 0 < height <= 4096:
-            return
-        if message.step < width * 3 or len(message.data) != message.step * height:
+    def _on_site(self, message):
+        """Install the published site. Repeats are ignored so sensor history survives them."""
+        if len(message.data) > _MAX_SITE_BYTES or message.data == self._site_text:
             return
         try:
-            image = Image.frombytes(
-                "RGB", (width, height), bytes(message.data), "raw", "RGB", message.step, 1
-            )
-            with io.BytesIO() as output:
-                image.save(output, format="JPEG", quality=85)
-                self._deliver(self._fleet.frame, robot, camera, output.getvalue())
-        except (ValueError, OSError):
+            site = Site.model_validate_json(message.data)
+        except ValueError as error:
+            _log.warning("Ignored an invalid site on %s: %s", SITE_TOPIC, error)
             return
+        self._site_text = message.data
+        self._deliver(self._install, site)
+        cameras = {source.id for source in site.sensors if source.kind == "camera"}
+        for name in self._fixed_camera_subs.keys() - cameras:
+            self._node.destroy_subscription(self._fixed_camera_subs.pop(name))
+        for name in cameras - self._fixed_camera_subs.keys():
+            self._fixed_camera_subs[name] = self._node.create_subscription(
+                self._msg_image,
+                f"/rharness/sensors/{name}/image_raw",
+                partial(self._on_fixed_image, name),
+                self._qos_sensor,
+            )
+
+    def _install(self, site: Site):
+        try:
+            self._fleet.install(site, namespace="ros")
+        except ValueError as error:
+            _log.warning("Could not install the site from %s: %s", SITE_TOPIC, error)
+
+    def _on_readings(self, message):
+        if len(message.data) > _MAX_PAYLOAD_BYTES:
+            return
+        try:
+            readings = json.loads(message.data)
+        except (ValueError, RecursionError):
+            return
+        if isinstance(readings, list):
+            for item in readings:
+                if isinstance(item, dict) and isinstance(item.get("id"), str):
+                    self._deliver(self._put, item["id"], item.get("value"), item.get("captured_at"))
+
+    def _put(self, sensor, value, captured_at=None):
+        """Store a number or a JPEG. An unknown, late or malformed sample is dropped."""
+        store = self._fleet.sensors
+        try:
+            put = store.put_frame if isinstance(value, bytes) else store.put
+            put(sensor, value, captured_at)
+        except (KeyError, TypeError, ValueError) as error:
+            _log.debug("Dropped a reading for %s: %s", sensor, error)
+
+    def _on_fixed_image(self, sensor, message):
+        if (jpeg := _to_jpeg(message)) is not None:
+            self._deliver(self._put, sensor, jpeg)
+
+    def _on_image(self, robot, camera, message):
+        if (jpeg := _to_jpeg(message)) is not None:
+            self._deliver(self._fleet.frame, robot, camera, jpeg)
 
     async def execute(
         self,
@@ -349,7 +441,7 @@ class RosBackend:
         loop = asyncio.get_running_loop()
         last_heard = self._heard_at.get(robot)
         if client is None or last_heard is None or loop.time() - last_heard > _MANIFEST_MAX_AGE_S:
-            return Result(success=False, summary=f"ROS simulation is unavailable for {robot}")
+            return Result(success=False, summary=f"No fresh ROS manifest from {robot}")
         deadline = loop.time() + timeout_s
         while not client.server_is_ready():
             remaining = deadline - loop.time()
@@ -417,7 +509,8 @@ class RosBackend:
         return Result(
             success=response.status == status.STATUS_SUCCEEDED and response.result.success,
             summary=response.result.summary,
-            image_uri=response.result.image_uri or None,
+            data=_to_data(response.result.data_json),
+            image=bytes(response.result.image_jpeg) or None,
         )
 
     async def _stop(self, robot, goal_future, result_future):

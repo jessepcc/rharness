@@ -1,5 +1,0 @@
-policy_name: rharness
-protocol: ws
-host: 127.0.0.1
-action_type: joint
-eval_batch: false

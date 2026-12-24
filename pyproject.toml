@@ -4,12 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rharness"
-version = "0.1.0"
-description = "Harness for AI agents to use robots in fleet coordination"
+version = "0.2.0"
+description = "Let an AI agent run a fleet of robots and sensors: the agent plans, the harness validates, schedules, runs and verifies"
 requires-python = ">=3.12"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+keywords = ["robotics", "multi-robot", "fleet", "agents", "mcp", "mujoco", "ros2"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
   "httpx>=0.28,<1",
   "fastapi>=0.120,<1",
@@ -22,24 +29,25 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dojo = [
-  "numpy>=2,<3", "scipy>=1.15,<2", "opencv-python-headless>=4.11,<6",
-  "pyyaml>=6,<7", "msgpack>=1,<2", "msgpack-numpy>=0.4.8,<1", "h5py>=3.12,<4",
-]
 sim = ["mujoco>=3.5,<4", "numpy>=2,<3"]
-test = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "pytest-cov>=6,<8", "ruff>=0.14,<1", "z3-solver>=4.13,<5"]
+test = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "pytest-cov>=6,<8", "ruff>=0.14,<1"]
 
 [project.scripts]
 rharness = "rharness.__main__:main"
 
+[project.urls]
+Repository = "https://github.com/jessepcc/rharness"
+
 [tool.setuptools]
-packages = ["rharness"]
+packages = ["rharness", "rharness.sim"]
 
 [tool.setuptools.package-data]
-rharness = ["*.xml", "assets/*", "web/dist/*", "web/dist/assets/*"]
+rharness = ["web/dist/*", "web/dist/assets/*"]
+"rharness.sim" = ["assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra"

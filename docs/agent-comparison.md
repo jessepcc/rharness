@@ -1,6 +1,6 @@
 # Who chooses the handoff pad?
 
-> **Historical.** These trials ran on 15 December 2026, before commit 3f5856c removed server-side planning. Goal mode (`deliver_parcel`), the fleet's route planner and the route preview no longer exist; the agent now chooses every handoff. The results stay as a record of that design change, and only the plan-mode condition can be rerun on current code. A rerun gets the same 12 plan cases (layout, blocked pad and prompt level) in a different order, because the goal cases are no longer shuffled in; [`tests/test_baseline.py`](../tests/test_baseline.py) checks both against the recorded schedule.
+> **Historical.** These trials ran on 15 December 2026 on a parcel relay demo that has since been removed. The code is at commit [`6ef498d`](https://github.com/jessepcc/rharness/blob/6ef498d/README.md), and links below point there. The planner in the server, called "the fleet" here, was removed earlier, in 3f5856c. The results stay as a record of why the agent now does all the planning.
 
 On 15 December 2026, three command-line agents drove the simulated two-arm relay on an Apple M2 Pro. **All 72 primary deliveries succeeded.** The fleet chose the shortest open route in 36 of 36 goal dispatches. The agents did so in 30 of 36 plans. All six longer routes came from the brief prompt, which specified delivery and verification but left distance open.
 
@@ -48,9 +48,9 @@ Pad 4 was shortest on both open layouts. Blocking it on the other two made Pad 3
 
 ## Reproduce the comparison
 
-Use the [client setup and benchmark commands](agents.md#benchmarks) with Python 3.12, default seed 20261215, four layouts and the same [prompt text](../benchmarks/run.py). Each session used a fresh workspace and an isolated loopback MCP server. Goal mode offered only `deliver_parcel` for dispatch. Plan mode offered only `dispatch_plan` and hid the route. The server recorded the reference geometry separately. Route scoring enumerated open, reachable handoffs. The same shuffled sequence ran once per client.
+Use the [client setup and benchmark commands](https://github.com/jessepcc/rharness/blob/6ef498d/docs/agents.md#benchmarks) with Python 3.12, default seed 20261215, four layouts and the same [prompt text](https://github.com/jessepcc/rharness/blob/6ef498d/benchmarks/run.py). Each session used a fresh workspace and an isolated loopback MCP server. Goal mode offered only `deliver_parcel` for dispatch. Plan mode offered only `dispatch_plan` and hid the route. The server recorded the reference geometry separately. Route scoring enumerated open, reachable handoffs. The same shuffled sequence ran once per client.
 
-For the follow-up, run each client again with `--layouts 4 --mode plan --level cost --out benchmark-results/followup`. Use the [CSV exporter](../benchmarks/report.py) separately on the two output directories and label their rows by cohort. Repeating this experiment makes live model requests.
+For the follow-up, run each client again with `--layouts 4 --mode plan --level cost --out benchmark-results/followup`. Use the [CSV exporter](https://github.com/jessepcc/rharness/blob/6ef498d/benchmarks/report.py) separately on the two output directories and label their rows by cohort. Repeating this experiment makes live model requests.
 
 | Client | CLI version observed | Model requested |
 | --- | --- | --- |

@@ -1,4 +1,4 @@
-"""Local CLI adapters. Only the isolated relay server is approved for this invocation."""
+"""Local CLI adapters. Each call may use only the isolated trial server."""
 
 import asyncio
 import json
@@ -32,13 +32,13 @@ def command(
             "-c",
             f'model_reasoning_effort="{effort}"',
             "-c",
-            f'mcp_servers.relaylab.url="{url}"',
+            f'mcp_servers.rharness.url="{url}"',
             "-c",
-            'mcp_servers.relaylab.default_tools_approval_mode="approve"',
+            'mcp_servers.rharness.default_tools_approval_mode="approve"',
             prompt,
         ]
     if agent == "claude":
-        config = {"mcpServers": {"relaylab": {"type": "http", "url": url}}}
+        config = {"mcpServers": {"rharness": {"type": "http", "url": url}}}
         return [
             "claude",
             "-p",
@@ -55,7 +55,7 @@ def command(
             "--mcp-config",
             json.dumps(config),
             "--allowedTools",
-            "mcp__relaylab",
+            "mcp__rharness",
             "--",
             prompt,
         ]
@@ -63,11 +63,11 @@ def command(
         raise ValueError(f"Unknown client: {agent}")
     if effort != "medium":
         raise ValueError("Antigravity selects effort through its model identifier")
-    config = {"mcpServers": {"relaylab": {"serverUrl": url}}}
+    config = {"mcpServers": {"rharness": {"serverUrl": url}}}
     (cwd / ".agents").mkdir()
     (cwd / ".agents/mcp_config.json").write_text(json.dumps(config))
     permissions = {
-        "allow": ["mcp(relaylab/*)"],
+        "allow": ["mcp(rharness/*)"],
         "deny": ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)"],
     }
     return [
@@ -102,7 +102,7 @@ def response(agent: str, stdout: str) -> tuple[str, dict]:
 async def invoke(
     agent: str, model: str, url: str, prompt: str, limit_s: float | None, *, effort: str = "medium"
 ) -> dict:
-    with TemporaryDirectory(prefix="relaylab-") as tmp:
+    with TemporaryDirectory(prefix="rharness-") as tmp:
         cmd = command(agent, model, url, prompt, Path(tmp), effort=effort)
         proc = await asyncio.create_subprocess_exec(
             *cmd,

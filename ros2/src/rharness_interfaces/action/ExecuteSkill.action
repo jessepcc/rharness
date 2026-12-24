@@ -4,7 +4,8 @@ float64 timeout_s
 ---
 bool success
 string summary
-string image_uri
+string data_json     # JSON object with what the robot measured. May be empty.
+uint8[] image_jpeg   # One photo as evidence. May be empty.
 ---
 float32 progress
 string status
