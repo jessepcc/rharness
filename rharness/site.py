@@ -13,6 +13,9 @@ from pydantic import Field, model_validator
 from .contracts import Contract, Entity, Name
 from .sensors import SensorSource
 
+# A tripped interlock reopens only once readings fall clearly below its limit.
+REOPEN = 0.8
+
 
 class Zone(Contract):
     """An exclusive area. ``rect`` is ``[x_min, y_min, x_max, y_max]`` in world metres."""
@@ -25,8 +28,9 @@ class Zone(Contract):
 class Interlock(Contract):
     """A condition for entering a zone, enforced on every robot without the exempt rating.
 
-    Entry needs at least one fresh reading, and every fresh reading below ``below``. No
-    evidence means no entry. Interlocks gate entry. A robot already inside must protect
+    Entry needs at least one fresh reading, and every sensor's last reading below ``below``.
+    No evidence means no entry. A high reading keeps the zone shut even after it expires, until
+    the same sensor reads low again. Interlocks gate entry. A robot already inside must protect
     itself, because that has to work without a network.
     """
 

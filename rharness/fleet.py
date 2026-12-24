@@ -26,12 +26,10 @@ from .contracts import (
     TaskRef,
 )
 from .sensors import SensorStore
-from .site import Interlock, Site
+from .site import REOPEN, Interlock, Site
 
 ACTIVE = {"running", "cancelling"}
 PENDING = ACTIVE | {"queued", "verifying"}
-# A tripped interlock reopens only once readings fall clearly below its limit.
-REOPEN = 0.8
 RESERVED_TELEMETRY_KEYS = frozenset(
     {
         "backend",
@@ -371,20 +369,23 @@ class Fleet(Board):
         denials: dict[str, str] = {}
         for lock in self.interlocks:
             readings = [self.sensors.read(sensor) for sensor in lock.sensors]
-            fresh = [r for r in readings if r.status == "fresh"]
+            known = [r for r in readings if r.value is not None]
             key = (lock.zone, ",".join(lock.sensors))
-            if not fresh:
+            limit = lock.below * REOPEN if key in self._tripped else lock.below
+            # An expired reading cannot open a zone, but a high one still keeps it shut. Otherwise
+            # waiting would clear a danger that nobody has measured again.
+            worst = max(known, key=lambda r: r.value, default=None)
+            if worst is not None and worst.value >= limit:
+                self._tripped.add(key)
+                name, value = worst.source.id, f"{worst.value:.0f} {worst.source.unit}"
+                denials[lock.zone] = (
+                    f"{name} reads {value}"
+                    if worst.status == "fresh"
+                    else f"{name} last read {value} and has expired, so it needs a new reading"
+                ) + f", limit {lock.below:g}, reopens below {lock.below * REOPEN:g}"
+            elif all(r.status != "fresh" for r in readings):
                 names = ", ".join(lock.sensors)
                 denials[lock.zone] = f"no fresh reading from {names}"
-                continue
-            limit = lock.below * REOPEN if key in self._tripped else lock.below
-            worst = max(fresh, key=lambda r: r.value)
-            if worst.value >= limit:
-                self._tripped.add(key)
-                denials[lock.zone] = (
-                    f"{worst.source.id} reads {worst.value:.0f} {worst.source.unit}, "
-                    f"limit {lock.below:g}, reopens below {lock.below * REOPEN:g}"
-                )
             else:
                 self._tripped.discard(key)
         return denials

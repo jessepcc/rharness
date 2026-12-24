@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from ..contracts import Entity, Manifest, Skill
 from ..sensors import SensorSource
-from ..site import Document, Interlock, Site, Zone
+from ..site import REOPEN, Document, Interlock, Site, Zone
 from .plant import (
     CONSUMERS,
     ENTRY_LEL,
@@ -143,7 +143,9 @@ def _documents(incident: Incident) -> list[Document]:
             text=(
                 f"A robot without the 'ex' rating may enter a bay or yard only while a gas reading "
                 f"there is fresh and below {ENTRY_LEL:g}% LEL. A scout inspection counts as a gas "
-                f"test for {GAS_TEST_S:g} s. Consumers on the leaking section may go out of "
+                f"test for {GAS_TEST_S:g} s. A high reading does not expire: if a scout finds "
+                f"{ENTRY_LEL:g}% LEL or more, the area stays shut until a new inspection reads "
+                f"below {ENTRY_LEL * REOPEN:g}% LEL. Consumers on the leaking section may go out of "
                 "service. Restore every other consumer. Return valves to a state that keeps the "
                 "leaking section shut off on both sides."
             ),
