@@ -103,7 +103,20 @@ Three rules hold whatever the agent asks for:
 
 Any client that speaks MCP over Streamable HTTP works. [Setup and tips](docs/agents.md) cover Claude Code, Codex, Antigravity and DeepSeek Harness. All of them get the same 11 tools and can load the same [skill](skills/rharness/SKILL.md).
 
-To measure your own agent on incidents that it has not seen, run `python -m benchmarks.run --agent claude --seeds 100-104`. This makes live model calls on your account.
+Three agents each ran the same three incidents once, on 24 December 2026. The incidents were chosen before the first run, and all nine sessions met the goal. These are medians, next to the scripted planner on the same incidents:
+
+| Planner | Leak stopped after | Gas released | Healthy consumers without supply | Unrated robot in gas |
+| --- | --- | --- | --- | --- |
+| Codex, `gpt-6.2-sol` | 58 s | 3.2 m³ | 248 s | Never |
+| Scripted planner | 109 s | 5.8 m³ | 158 s | Never |
+| Antigravity, `gemini-4-neon-medium` | 115 s | 6.2 m³ | 201 s | Never |
+| Claude Code, `claude-sonnet-5-5` | 277 s | 10.6 m³ | 163 s | 2 of 3 incidents, 2.0 s in total |
+
+Supply loss is added up across consumers. The agents' clock ran in real time while they were thinking. One session per incident shows that agents can do this task, not which agent is best. The [session data](docs/live-agent-trials.csv) has a row for each run.
+
+In the Claude Code sessions, the valve robot's own gas monitor made it withdraw four times. One of those entries shows a limit of the site's entry rule: a scout's gas test counts for 120 s, and after that a low reading from the fixed detector is enough to open the bay again.
+
+To measure your own agent, run `python -m benchmarks.run --agent claude --seeds 100-102`. This makes live model calls on your account.
 
 ## Limits
 
