@@ -42,17 +42,17 @@ Only the fourth robot, a mobile manipulator, can turn a valve, and it is not rat
 
 In the mission above, the strongest reading was in bay 5. The leak was in section L4: the wind had carried the gas next door.
 
-The scripted planner tests this on 32 incidents, by naming the leaking section from different sets of evidence:
+The scripted planner tests this by naming the leaking section from different sets of evidence. Its rules were written while testing on the first 32 incidents, then run unchanged on 32 new ones:
 
-| Evidence | Right section |
-| --- | --- |
-| Robots only | 22 of 32 |
-| Fixed instruments and paperwork only | 14 of 32 |
-| Everything together | 32 of 32 |
+| Evidence | First 32 | Unseen 32 |
+| --- | --- | --- |
+| Robots only | 22 | 21 |
+| Fixed instruments and paperwork only | 14 | 12 |
+| Everything together | 32 | 32 |
 
-These are simple rules, written by the author of the scenario. They show that the evidence is split, not the best that a cleverer planner could do with part of it. The first figure moved between 20 and 22 across two runs, because the wind is turbulent and timing differs.
+These are simple rules, written by the author of the scenario. They show that the evidence is split, not the best that a cleverer planner could do with part of it. On the first 32, the robots-only figure moved between 20 and 22 across two runs, because the wind is turbulent and timing differs.
 
-The scripted planner solved all 32 incidents, isolating the leak after a median of 113 simulated seconds. In one of them the unrated robot spent 0.05 s in gas before it withdrew. Rerun this with `make bench`; the [results for each incident](docs/reference-trials.csv) are in the repository.
+The scripted planner solved all 64 incidents, isolating the leak after a median of 113 simulated seconds on the first 32 and 112 on the unseen 32. In one of the first 32, the unrated robot spent 0.05 s in gas before it withdrew. Rerun the first set with `make bench`, and the unseen set with `python -m benchmarks.run --seeds 100-131 --evidence`. The [results for each incident](docs/reference-trials.csv) are in the repository.
 
 ## How it works
 
