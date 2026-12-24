@@ -1,129 +1,121 @@
 # rharness
 
-A harness that enables AI agents to use robots in fleet coordination: the agent plans, and the harness validates, schedules, runs and verifies.
+**Let an AI agent run a fleet of robots.** The agent sees every robot, sensor and document on a site and plans. The harness validates, schedules, runs and verifies.
 
-The default workcell runs in MuJoCo with a live camera, a React console and a single MCP server. It needs no API key, model server or ROS installation. The harness never plans routes or injects fixed missions.
+![Four robots find and isolate a gas leak](docs/media/mission.gif)
 
-![A live parcel handoff with the agent's MCP calls alongside the MuJoCo camera](docs/handoff.png)
+*A recorded mission: Claude Code planning over MCP, in an incident chosen at random. The clip is sped up. It leaves out 80 seconds in which a parked scout blocked the operator and the agent had to replan. The agent that ran it also wrote the scenario, so treat it as a demonstration, not a benchmark.*
 
-## Design
+## Quick start
 
-| Layer | Responsibility | Output / Interface |
+You need Python 3.12, Node.js 22, npm and Make. There is no API key, GPU, model server or ROS to set up.
+
+```sh
+make demo
+```
+
+Open the [operator console](http://127.0.0.1:8000), then connect the agent you already use:
+
+```sh
+claude mcp add --transport http --scope local rharness http://127.0.0.1:8000/mcp
+```
+
+Ask it: *"Use only the rharness tools. Find the gas leak, isolate it and bring every other consumer back into service."*
+
+No agent at hand? `make bench` solves 32 incidents with a scripted planner.
+
+On headless Linux, first run `sudo apt-get install python3-venv libegl1 libgl1-mesa-dri make`.
+
+## Why this needs one planner that sees everything
+
+Gas is leaking from one of six sections of a ring main. Every source on the site is incomplete, and some mislead:
+
+| Source | What it tells you | What it cannot tell you |
 | --- | --- | --- |
-| **System 2 (AI Agent)** | Reads live robots, world entities, cameras and sensors; decides which robot does what and in what order. | Declarative task DAG (`Plan`), `validate_plan`, `dispatch_plan`, `dispatch_skill`, `cancel_skill`, `wait_for_event`. |
-| **Harness (`Fleet` + MCP)** | Enforces contracts, dry-run validation, dependencies, active locks, persistent zone occupancy, sensor blocks, quarantine and measured results. | One MCP surface at `/mcp` across all backends. Zero server-side planning. |
-| **System 1 (Robot Controller)** | Executes one `(skill, params)` call locally, streams progress, obeys cancel and returns a verified terminal `Result`. | Any policy behind `Manifest` (IK, raster sweep, RL, VLA, ROS 2 action, hardware driver). |
+| Flow meters | Which half of the ring is losing gas | Which section |
+| Fixed gas detectors | Where gas has drifted | Where it came from. One is also broken |
+| Drone with a gas camera | The shape of the plume | Which pipe is under the cable tray |
+| Two scout rovers | Gas along a pipe, and the position of each valve lever | Whether that gas belongs to the ring main |
+| Paperwork | A permitted vent nearby, and a valve that was moved this morning | Where the leak is |
 
-## Add a Robot
+Only the fourth robot, a mobile manipulator, can turn a valve, and it is not rated for gas. The others must first make its path safe.
 
-### Option A — ROS 2 auto-discovery
+In the mission above, the strongest reading was in bay 5. The leak was in section L4: the wind had carried the gas next door.
 
-Start your robot node on the same `ROS_DOMAIN_ID` publishing:
+The scripted planner tests this on 32 incidents, by naming the leaking section from different sets of evidence:
 
-1. `/<id>/s1_manifest` (`std_msgs/msg/String`, transient-local): JSON `Manifest` (`id` matching the topic, `hardware`, `policy`, `mode`, `skills`, `cameras`) plus three envelope fields: `heartbeat_unix_s` (manifests more than 10 s old are ignored), `status` (`ready` or `busy`, checked but not used for scheduling) and optional `occupied_zones`.
-2. `/<id>/execute_skill` (`rharness_interfaces/action/ExecuteSkill`): validate skill/params, execute, honor cancel, return terminal `Result`.
-3. `/<id>/joint_states` (`sensor_msgs/msg/JointState`).
-4. `/<id>/<camera>/image_raw` (`sensor_msgs/msg/Image`, `rgb8`) for each camera declared in `manifest.cameras`.
-5. `/tf`: `world` → `<id>/base_link`.
-6. Optional `/rharness/entities` (`std_msgs/msg/String`): JSON array of shared `Entity` records.
+| Evidence | Right section |
+| --- | --- |
+| Robots only | 22 of 32 |
+| Fixed instruments and paperwork only | 14 of 32 |
+| Everything together | 32 of 32 |
 
-What happens automatically:
-- `RosBackend` discovers `/<id>/s1_manifest` (any valid ID, any hardware string), attaches the action client, joint, TF and declared camera subscriptions, and registers the robot on `Fleet`.
-- `Fleet` emits a wake-worthy `robot` event and updates `list_robots`, `get_world_state`, `zones` and `/api/cameras/<id>/<camera>/stream`.
-- System 2 can immediately validate and dispatch plans using the new robot.
+These are simple rules, written by the author of the scenario. They show that the evidence is split, not the best that a cleverer planner could do with part of it. The first figure moved between 20 and 22 across two runs, because the wind is turbulent and timing differs.
 
-### Option B — Python multi-backend fleet
+The scripted planner solved all 32 incidents, isolating the leak after a median of 113 simulated seconds. In one of them the unrated robot spent 0.05 s in gas before it withdrew. Rerun this with `make bench`; the [results for each incident](docs/reference-trials.csv) are in the repository.
 
-Pass a sequence of `Backend` instances to `Fleet`:
+## How it works
 
-```python
-from rharness.fleet import Fleet
-from rharness.ros import RosBackend
-from rharness.sim import SimBackend
+| Layer | Does | Does not |
+| --- | --- | --- |
+| **Agent** (yours, outside this repository) | Reads the site, forms a hypothesis, sends a task graph, replans from results | Control motion |
+| **Harness** (`rharness`) | Checks the whole plan, runs independent tasks in parallel, keeps robots out of each other's zones, refuses entry to unsafe areas, measures outcomes | Plan, or call a model |
+| **Robots** (simulator, ROS 2 or your code) | Carry out one skill at a time, report progress and evidence, stop on request | Know the goal |
 
-fleet = Fleet([SimBackend(), RosBackend()])
+A task can state how to tell that it worked:
+
+```json
+{
+  "id": "cut_supply",
+  "robot": "operator_1",
+  "skill": "operate_valve",
+  "params": { "valve": "V6", "position": "closed", "bay": "bay_6" },
+  "depends_on": ["test_gas"],
+  "expect": [
+    { "entity": "V6", "attribute": "position", "op": "==", "value": "closed" },
+    { "sensor": "pressure_4", "op": "<", "value": 1, "within_s": 90 },
+    { "sensor": "pressure_6", "op": ">=", "value": 3 }
+  ]
+}
 ```
 
-Or via CLI:
+The harness measures each check itself. If the robot reports success but the pressure does not fall, the task fails, its dependents never start, and the agent is told what was measured.
 
-```sh
-python -m rharness --backend sim --backend ros
-```
+Three rules hold whatever the agent asks for:
 
-What happens automatically:
-- `CompositeBackend` enforces exclusive robot-ID ownership (duplicate IDs from another backend are rejected).
-- `Fleet` merges `entities` and `blocked_zones`, partitions `validate_plan` slices in topological order per backend, and enforces shared-zone exclusion and quarantine across all backends.
+- **No evidence, no entry.** A robot without the right rating waits outside an area until a fresh reading shows that it is safe.
+- **One robot per zone,** across simulators, ROS robots and your own drivers.
+- **An unconfirmed stop locks the robot and its zones** until a person clears it. The agent has no tool for that.
 
-## Run the workcell
+## Use your own robots
 
-From a checkout, use Python 3.12, Node.js 22 or newer, npm and Make. Headless Linux also needs EGL (`sudo apt-get install python3-venv libegl1 libgl1-mesa-dri make`).
+| You have | Do this |
+| --- | --- |
+| A different simulated team | `make demo FLEET=scout=3,drone=2,operator=1` |
+| A robot with a Python API | Copy [examples/custom_robot.py](examples/custom_robot.py), 80 lines, and run `make example` |
+| ROS 2 robots | Publish a manifest topic and an action server. The harness finds them. See [ROS 2](docs/ros.md) |
+| Sensors that can send HTTP | List them in a [site file](examples/site.json) and `PUT` readings or JPEG frames |
+| A mix | Repeat `--backend`, such as `python -m rharness --backend sim --backend ros` |
 
-```sh
-make demo
-```
-
-Open [the console](http://127.0.0.1:8000). The operator sets the destination, blocks/unblocks shared handoff pads, shuffles scenes or clears quarantine. Connect an MCP agent to `http://127.0.0.1:8000/mcp` to plan and run the delivery.
-
-### Apple Silicon
-
-```sh
-unset MUJOCO_GL
-make check PYTHON=python3.12
-make demo
-```
-
-On macOS, MuJoCo uses offscreen Apple CGL on the scene worker. Avoid Linux EGL settings and GLFW in the macOS process.
+[Extension points](docs/extensions.md) has the details.
 
 ## Connect an agent
 
-[Set up Codex, Claude Code, Antigravity or DeepSeek Harness](docs/agents.md). All backends share the same Streamable HTTP MCP endpoint at `http://127.0.0.1:8000/mcp` and the same [fleet skill](skills/rharness/SKILL.md).
+Any client that speaks MCP over Streamable HTTP works. [Setup and tips](docs/agents.md) cover Claude Code, Codex, Antigravity and DeepSeek Harness. All of them get the same 11 tools and can load the same [skill](skills/rharness/SKILL.md).
 
-Core tools:
-- `list_robots()` — live manifests, closed skill schemas, cameras, `occupied_zones`.
-- `get_world_state()` — shared `entities`, robots, locks, `blocked_zones`, quarantine, runs, cursor and the planning `revision` to pass back as `expected_revision`.
-- `validate_plan(plan, expected_revision?)` — side-effect-free whole-plan check.
-- `dispatch_plan(plan, expected_revision?)` — atomic DAG enqueue.
-- `dispatch_skill(robot, skill, params, timeout_s?, expected_revision?, wait?)` — single skill call (supports stepped closed-loop control with `expected_revision` and `wait=true`).
-- `cancel_skill(run_id, task_id?)` — cooperative stop request.
-- `wait_for_event(after, timeout_s?)` — event-driven wake on terminal results, faults or environment changes.
-- `get_snapshot(robot, camera?)` — JPEG camera image.
-- `read_sensor(source_id)` — independent sensor reading (when sensors are configured).
+To measure your own agent on incidents that it has not seen, run `python -m benchmarks.run --agent claude --seeds 100-104`. This makes live model calls on your account.
 
-## Profiles
+## Limits
 
-| Command | Workcell | Execution |
-| --- | --- | --- |
-| `make demo` | Parcel relay | Local MuJoCo dynamics, shared camera, `parcel` and station `entities`, agent-only planning |
-| `make apartment` | Arm and vacuum | Local MuJoCo scene with block/debris `entities`, operator reset, takeover, recording and fault injection |
-| `rharness --backend interactive --port 8100` | Arm and vacuum | Isolated MCP + sensor ingress only, revision-guarded stepped control and Wi-Fi desk gating |
-| `python -m rharness --backend ros` | ROS 2 Jazzy | Dynamic discovery of any robot ID, hardware, cameras, TF and `/rharness/entities` |
+- The robots, valves and contacts are simulated with MuJoCo physics. Robot poses are exact, and the gas plume and pipe flow are simplified models. A result here says nothing about real gas or real hardware.
+- The server listens on loopback and has no login. Any local process can use the operator's controls, including an agent with shell access. See [SECURITY.md](SECURITY.md).
+- State is in memory. Restarting the server forgets it.
+- Entry rules protect a zone's boundary. A robot already inside must protect itself.
 
-All profiles use [contracts](rharness/contracts.py), [Fleet](rharness/fleet.py) and one [MCP server](rharness/mcp_server.py).
+## Develop
 
-Use one server on a trusted workstation. The CLI binds to loopback without authentication. State lives in memory (up to 8 active runs, 24 retained runs, 150 events). Operator quarantine clearance is HTTP-only (`POST /api/robots/<id>/quarantine/clear`) and never exposed as an MCP tool. That keeps it out of the agent's tool list but is not access control: any local process can call the endpoint, including an agent with shell access.
+`make check` runs the console tests, linters and Python tests. `make packaging-check` installs the built wheel elsewhere and starts it. [CONTRIBUTING.md](CONTRIBUTING.md) says where things live.
 
-## Benchmarks
+An earlier demo compared how three agents planned a two-arm relay. The demo is gone; [its results](docs/agent-comparison.md) remain.
 
-- **Parcel relay:** `.venv/bin/python -m benchmarks.run codex --layouts 1 --out benchmark-results/relay-smoke` ([results](docs/agent-comparison.md))
-- **Apartment mixed-robot:** `.venv/bin/python -m benchmarks.apartment codex --out benchmark-results/apt-smoke` (add `--fault` for mid-run failure recovery; [results](docs/apartment-trials.md))
-- **Interactive desk:** `.venv/bin/python -m benchmarks.interactive --out benchmark-results/desk-example` ([results](docs/interactive.md))
-- **RoboDojo:** [dual ARX X5 evaluation](docs/robodojo.md) ([pilot](docs/robodojo-pilot.md), [max-effort](docs/robodojo-max.md), [closed-loop](docs/robodojo-feedback.md))
-
-## Verify
-
-```sh
-make check
-```
-
-Runs React component tests, `ruff check`, `ruff format --check`, and `pytest --cov=rharness`, including formal and exhaustive checks. Most Z3 checks prove properties of small models written in the tests; the exhaustive checks run the production functions over bounded domains:
-- `tests/test_proof_no_planner.py` — no `deliver_parcel` tool, relay `route` field or `/api/demo`; on six representative plans plus stale-revision, teleop and quarantine cases, `Fleet.validate()` leaves state untouched and agrees with `Fleet.dispatch()`.
-- `tests/test_proof_relay_validation.py` — a Z3 model of the relay chain guard (4 stations, 2 legs) and the production `validate_relay_chain` enumerated over 3 stations and 2 legs.
-- `tests/test_proof_scheduler.py` — a Z3 inductive proof over a two-robot, one-zone model of admission (single active task, mutual zone exclusion across active, persistent, teleop and quarantine holders, dependency soundness, quarantine latch, sensor blocks, self-evacuation liveness, `check_desk` subsumption, task `priority` and cross-run `after_tasks`), plus the production `can_admit_job` checked on all 512 boolean input combinations and a runtime priority and `after_tasks` scenario.
-- `tests/test_proof_multibackend.py` — runtime tests of `CompositeBackend` exclusive ownership, cross-backend zone exclusion and per-backend slice validation, with a small Z3 ownership model.
-- `tests/test_interlock.py` & `tests/test_motion_proof.py` — finite induction over the production `check_desk`, and Z3 real-arithmetic bounds on the production `waypoint`.
-
-Run `make packaging-check` to build and smoke-test the installable wheel outside the checkout.
-
-## License
-
-[Apache-2.0](LICENSE).
+[Apache-2.0](LICENSE)

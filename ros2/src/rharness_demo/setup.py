@@ -2,7 +2,7 @@ from setuptools import setup
 
 setup(
     name="rharness_demo",
-    version="0.1.0",
+    version="0.2.0",
     license="Apache-2.0",
     packages=["rharness_demo"],
     data_files=[
@@ -11,5 +11,5 @@ setup(
         ("share/rharness_demo/launch", ["launch/demo.launch.py"]),
     ],
     install_requires=["setuptools"],
-    entry_points={"console_scripts": ["virtual_scene = rharness_demo.node:main"]},
+    entry_points={"console_scripts": ["virtual_site = rharness_demo.node:main"]},
 )

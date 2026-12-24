@@ -6,32 +6,31 @@ export interface Robot {
   policy: string;
   mode: 'autonomous' | 'teleop';
   hardware: string;
+  ratings: string[];
+  cameras: string[];
   pose: number[];
   joints: Record<string, number>;
-  skills: {
-    name: string;
-    description: string;
-    zones: string[];
-    zone_param: string | null;
-    params_schema: { properties?: Record<string, { enum?: unknown[] }> };
-  }[];
-  cameras: string[];
-  recording: boolean;
-  samples: number;
-  occupied_zones?: string[];
+  occupied_zones: string[];
+  skills: { name: string; description: string }[];
 }
+
+export type TaskStatus =
+  | 'queued' | 'running' | 'verifying' | 'cancelling'
+  | 'succeeded' | 'failed' | 'timed_out' | 'cancelled' | 'blocked';
 
 export interface Task {
   id: string;
   robot: string;
   skill: string;
+  params: Record<string, unknown>;
   depends_on: string[];
   zones: string[];
-  status: 'queued' | 'running' | 'cancelling' | 'cancelled' | 'blocked' | 'failed' | 'succeeded' | 'timed_out';
+  status: TaskStatus;
   progress: number;
   message: string;
   image_uri: string | null;
-  params?: Record<string, unknown>;
+  expect: string[];
+  checks: { check: string; measured: unknown; passed: boolean }[];
 }
 
 export interface Run {
@@ -48,36 +47,64 @@ export interface RuntimeEvent {
   message: string;
 }
 
-export interface RelayStation {
+export interface Sensor {
   id: string;
+  kind: 'scalar' | 'camera';
   label: string;
-  blocked: boolean;
-  reachable_by: string[];
-  xyz: number[];
+  unit: string;
+  zone?: string;
+  provenance: string;
+  status: 'fresh' | 'stale' | 'missing';
+  value?: number;
+  captured_at?: number;
+  alarm_above?: number;
+  alarm_below?: number;
 }
 
-export interface RelayState {
+export interface Entity {
+  id: string;
+  kind: string;
+  label: string;
+  zone: string | null;
+  pose: number[];
+  attributes: Record<string, unknown>;
+}
+
+export interface Zone { id: string; label: string; rect?: number[] }
+
+export interface Mission {
   seed: number;
-  camera: string;
-  parcel: { name: string; at: string | null; held_by: string | null; xyz: number[] };
-  stations: RelayStation[];
-  destination: string;
-  problem: string | null;
-  verified: boolean;
-  run_id: string | null;
+  armed: boolean;
+  elapsed_s: number;
+  isolated: boolean;
+  leak_m3h: number;
+  released_m3: number;
+  exposure_s: number;
+  outage_s: number;
+  valve_moves: number;
+  supplied: boolean[];
 }
 
 export interface RuntimeState {
-  backend: 'sim' | 'ros' | 'relay';
+  backend: string;
   revision: number;
-  agent: { name: string; tools: string[]; namespaces: string[] };
+  agent: { name: string; tools: string[] };
   robots: Robot[];
   runs: Run[];
+  sensors: Sensor[];
+  entities: Entity[];
+  site: {
+    name: string;
+    goal: string;
+    zones: Zone[];
+    interlocks: { zone: string; sensors: string[]; below: number; exempt: string | null }[];
+    documents: { id: string; title: string; text: string }[];
+  };
+  entry: Record<string, string>;
   locks: Record<string, string>;
   quarantine: Record<string, string[]>;
   events: RuntimeEvent[];
-  relay?: RelayState;
-  entities?: unknown[];
+  mission?: Mission;
 }
 
 export function useRuntime() {
@@ -173,32 +200,10 @@ export const displayName = (value: string) => {
   return text.charAt(0).toUpperCase() + text.slice(1);
 };
 
-export function robotName(id: string) {
-  if (id === 'arm_01') return 'Robot arm';
-  if (id === 'vacuum_01') return 'Robot vacuum';
-  return displayName(id);
-}
+/** True when a fresh reading is beyond one of its alarm limits. */
+export const alarmed = (sensor: Sensor) =>
+  sensor.status === 'fresh' && sensor.value !== undefined &&
+  ((sensor.alarm_above !== undefined && sensor.value > sensor.alarm_above) ||
+    (sensor.alarm_below !== undefined && sensor.value < sensor.alarm_below));
 
-export function taskName(task: Task) {
-  if (task.skill === 'vacuum_room' && task.zones.includes('living_room')) return 'Vacuum living room';
-  if (task.skill === 'vacuum_room' && task.zones.includes('desk')) return 'Vacuum desk area';
-  return displayName(task.skill);
-}
-
-export function taskLayers(tasks: Task[]) {
-  const layers: Task[][] = [];
-  const added = new Set<string>();
-  const known = new Set(tasks.map((task) => task.id));
-  let remaining = tasks;
-  while (remaining.length) {
-    const ready = remaining.filter((task) => task.depends_on.every((dependency) => added.has(dependency) || !known.has(dependency)));
-    if (!ready.length) {
-      layers.push(remaining);
-      break;
-    }
-    layers.push(ready);
-    ready.forEach((task) => added.add(task.id));
-    remaining = remaining.filter((task) => !added.has(task.id));
-  }
-  return layers;
-}
+export type Perform = (path: string, body?: object) => void;

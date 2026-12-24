@@ -1,52 +1,56 @@
 # Extension points
 
-## Add a robot over ROS 2
+## A robot in Python
 
-Publish these interfaces on the shared `ROS_DOMAIN_ID`:
+[examples/custom_robot.py](../examples/custom_robot.py) is a complete robot. A backend has three methods:
 
-1. `/<id>/s1_manifest` (`std_msgs/msg/String`, transient-local): JSON matching `Manifest` (`id`, `hardware`, `policy`, `mode`, `skills`, `cameras`) plus `heartbeat_unix_s`, `status` (`ready` | `busy`), and optional `occupied_zones` (`list[str]`).
-2. `/<id>/execute_skill` (`rharness_interfaces/action/ExecuteSkill`): validate skill/params, execute, obey cooperative cancel, return terminal `Result`.
-3. `/<id>/joint_states` (`sensor_msgs/msg/JointState`).
-4. `/<id>/<camera>/image_raw` (`sensor_msgs/msg/Image`, `rgb8`) for each camera listed in `manifest.cameras`.
-5. `/tf`: `world` → `<id>/base_link`.
-6. Optional `/rharness/entities` (`std_msgs/msg/String`): JSON array of `Entity` dicts.
+| Method | Must |
+| --- | --- |
+| `start(fleet)` | Call `fleet.register(manifest)`, and repeat it at least every 3 seconds. A robot that goes quiet is marked offline |
+| `execute(robot, skill, params, timeout_s, feedback, cancel)` | Do the work and return a `Result` only once the robot is standing still. Raise `StopUnconfirmed` if you cannot tell |
+| `close()` | Release the hardware |
 
-`RosBackend` scans `/<id>/s1_manifest` periodically and attaches any valid robot ID and hardware string automatically (pass `allowed_robots` / `allowed_hardware` only if you want to restrict discovery).
+Report state as it changes with `fleet.observe(robot, pose=..., joints=..., occupied_zones=...)`, `fleet.frame(robot, camera, jpeg)` and `fleet.set_entities(entities, namespace=...)`.
 
-## Add a Python backend (single or multi-backend)
+`Result` carries evidence for the agent: a `summary`, structured `data` and one JPEG `image`.
 
-Implement the `Backend` protocol in [rharness/contracts.py](../rharness/contracts.py):
-- `async start(fleet)` — call `fleet.register(manifest)`, `fleet.observe(robot, pose=..., joints=..., occupied_zones=...)`, `fleet.frame(robot, camera, jpeg)`, `fleet.set_entities(entities, namespace=...)`, and `fleet.change(message)`.
-- `async close()` — release resources cleanly.
-- `async execute(robot, skill, params, timeout_s, feedback, cancel) -> Result` — return only when stopped; raise `StopUnconfirmed` if the stop cannot be confirmed.
+Four optional methods add more:
 
-Optional hooks:
-- `validate_plan(tasks)` — synchronous, side-effect-free validation in topological order.
-- `task_zones(spec, contract)` — return a subset of `contract.possible_zones()` for dynamic geometry checks.
-- `blocked_zones()` — return zones currently blocked by external sensors or rules.
-- `check_revision(expected_revision)` / `on_dispatch(tasks)` — enforce optimistic concurrency revisions.
-- `world_view(fleet)` / `telemetry()` — backend-specific read-only views.
+| Method | For |
+| --- | --- |
+| `validate_plan(tasks)` | Rejecting what your robots cannot do, before anything moves |
+| `capture(robot, camera)` | Rendering an image when somebody asks |
+| `telemetry()` | Data for the console that agents must not see |
+| `install_routes(app, fleet, controls)` | Your own operator endpoints |
 
-Combine multiple backends in one `Fleet`:
+Run it with `--backend your_module:YourBackend`. Repeat `--backend` to join several sources in one fleet. A robot ID belongs to the first backend that registers it.
 
-```python
-from rharness.fleet import Fleet
+### Skills
 
-fleet = Fleet([backend_a, backend_b])
+A `Skill` has a closed JSON Schema for its parameters. The agent sees it, and the harness enforces it. Name the areas a skill occupies with `zones`, or point `zone_param` at the parameter that holds the area. The harness then keeps other robots out while the skill runs, and while the robot reports that it is still inside.
+
+Write descriptions for the agent. Say what the skill measures, what it leaves behind and when it fails.
+
+## A site
+
+A site file describes a place, using the `Site` model in [rharness/site.py](../rharness/site.py). [examples/site.json](../examples/site.json) is a small one. Pass it with `--site`.
+
+- **Sensors** have a unit, a maximum age and optional alarm limits. Crossing a limit wakes the agent.
+- **Interlocks** close a zone until at least one of the listed sensors is fresh and all fresh ones are below the limit. A zone that closed reopens at 80% of the limit. A robot whose `ratings` include the interlock's `exempt` value may enter anyway.
+- **Documents** are text for the agent, such as drawings, permits and logs.
+
+Send readings over HTTP:
+
+```sh
+curl -X PUT http://127.0.0.1:8000/api/sensors/press_temp/reading -H 'content-type: application/json' -d '{"value": 41.5}'
 ```
 
-Or repeat `--backend` on the CLI (for example `python -m rharness --backend sim --backend ros`). `interactive` runs isolated and cannot be combined with other backends.
+A camera takes a JPEG body at `PUT /api/sensors/<id>/frame`.
 
-`CompositeBackend` enforces exclusive robot-ID ownership, merges `blocked_zones` and partitions `validate_plan` slices in topological order per backend. `Fleet` merges every backend's entities and enforces shared-zone exclusion and quarantine across all of them.
+## A different incident
 
-## Swap an apartment policy
+`rharness/sim` holds the gas site. `plant.py` is the process physics and the incident generator, `robots.py` the robot skills, `world.py` the MuJoCo scene and `incident.py` what the agent is told. `--seed` repeats one incident.
 
-Pass `Policy(manifest, generator_fn)` tuples to `SimBackend(policies=(...,))`. Yield `(progress, status)` steps on the scene thread and end with `(1.0, summary)` only after verification. Raise `ValueError` for a controlled failure; unexpected exceptions quarantine the robot.
+## Quarantine
 
-## Quarantine recovery
-
-An unconfirmed stop latches the robot and its zones in `fleet.quarantine`. Only the operator may clear it after confirming the robot has stopped:
-- HTTP: `POST /api/robots/<id>/quarantine/clear`
-- Python: `fleet.clear_quarantine(robot, reason="...")`
-
-Quarantine clearance is intentionally excluded from MCP tools. The HTTP endpoint has no authentication, so this separates the agent's tools from the operator's controls without enforcing it against local processes.
+If a robot cannot confirm that it stopped, the harness locks the robot and its zones. After checking the robot, a person clears it in the console or with `POST /api/robots/<id>/quarantine/clear`.

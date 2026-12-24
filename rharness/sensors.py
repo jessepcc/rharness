@@ -1,89 +1,85 @@
-"""Latest observations from configured, independent sensor sources."""
+"""Fixed site sensors: validated, time-stamped and independent of any robot."""
 
 from __future__ import annotations
 
+import math
 import time
+from collections import deque
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO
 from threading import Lock
-from typing import Annotated, Literal
+from typing import Literal
 
 from PIL import Image
-from pydantic import ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import ConfigDict, Field
 
 from .contracts import Contract, Name
 
 MAX_JPEG_BYTES = 1024 * 1024
 MAX_JPEG_PIXELS = 4 * 1024 * 1024
 MAX_JPEG_SIDE = 4096
-MAX_SENSOR_SOURCES = 32
 MAX_FUTURE_S = 0.5
+HISTORY = 2400
 
-SensorKind = Literal["camera", "wifi_occupancy"]
-SensorProvenance = Literal["simulated", "recorded", "live"]
-SensorStatus = Literal["fresh", "stale", "missing"]
-_CAPTURE_TIME = TypeAdapter(Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)])
+Status = Literal["fresh", "stale", "missing"]
 
 
 class SensorSource(Contract):
+    """One configured instrument or camera."""
+
     model_config = ConfigDict(frozen=True)
 
     id: Name
-    kind: SensorKind
-    provenance: SensorProvenance
-    max_age_s: float = Field(default=2.0, gt=0)
+    kind: Literal["scalar", "camera"] = "scalar"
+    label: str = Field(min_length=1, max_length=128)
+    unit: str = Field(default="", max_length=32)
     zone: Name | None = None
-
-    @model_validator(mode="after")
-    def check_zone(self) -> SensorSource:
-        if self.kind == "wifi_occupancy" and self.zone is None:
-            raise ValueError("Wi-Fi occupancy requires a configured zone")
-        return self
-
-
-class WifiOccupancy(Contract):
-    """An upstream estimate for the source's configured zone."""
-
-    model_config = ConfigDict(frozen=True)
-
-    occupied: bool
-    confidence: float | None = Field(default=None, ge=0, le=1)
-
-
-class SensorMetadata(SensorSource):
-    status: SensorStatus
-    captured_at: float | None = None
-    received_at: float | None = None
-    age_s: float | None = None
-    occupancy: WifiOccupancy | None = None
-    width: int | None = None
-    height: int | None = None
+    provenance: Literal["simulated", "recorded", "live"] = "live"
+    max_age_s: float = Field(default=5.0, gt=0)
+    # Crossing either threshold wakes the agent.
+    alarm_above: float | None = None
+    alarm_below: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
-class SensorObservation:
-    metadata: SensorMetadata
+class Reading:
+    """A source's latest state. ``value`` survives going stale; ``jpeg`` does not."""
+
+    source: SensorSource
+    status: Status
+    value: float | None = None
+    captured_at: float | None = None
+    age_s: float | None = None
+    size: tuple[int, int] | None = None
     jpeg: bytes | None = None
 
-
-@dataclass(frozen=True, slots=True)
-class _CameraFrame:
-    jpeg: bytes
-    width: int
-    height: int
-
-
-@dataclass(frozen=True, slots=True)
-class _Sample:
-    payload: _CameraFrame | WifiOccupancy
-    captured_at: float
-    received_at: float
-    received_monotonic: float
+    def view(self) -> dict:
+        data = {**self.source.model_dump(exclude_none=True), "status": self.status}
+        if self.age_s is not None:
+            data |= {"age_s": round(self.age_s, 2), "captured_at": self.captured_at}
+        if self.value is not None:
+            data["value"] = self.value
+        if self.size is not None:
+            data["size"] = list(self.size)
+        return data
 
 
-def _jpeg_frame(jpeg: bytes) -> _CameraFrame:
-    if not isinstance(jpeg, bytes) or not (0 < len(jpeg) <= MAX_JPEG_BYTES):
+@dataclass(slots=True)
+class _Channel:
+    source: SensorSource
+    owner: str
+    captured_at: float = -math.inf
+    received: float = 0.0  # Local monotonic clock.
+    lag: float = 0.0
+    value: float | None = None
+    jpeg: bytes | None = None
+    size: tuple[int, int] | None = None
+    history: deque[tuple[float, float]] = field(default_factory=lambda: deque(maxlen=HISTORY))
+
+
+def _jpeg_size(jpeg: bytes) -> tuple[int, int]:
+    if not isinstance(jpeg, bytes) or not 0 < len(jpeg) <= MAX_JPEG_BYTES:
         raise ValueError("JPEG must be between 1 byte and 1 MiB")
     if not jpeg.endswith(b"\xff\xd9"):
         raise ValueError("Incomplete JPEG frame")
@@ -95,106 +91,129 @@ def _jpeg_frame(jpeg: bytes) -> _CameraFrame:
             image.load()
     except (OSError, SyntaxError, Image.DecompressionBombError):
         raise ValueError("Invalid JPEG frame") from None
-    return _CameraFrame(jpeg, width, height)
+    return width, height
 
 
 class SensorStore:
-    """Hold at most one validated sample per source, with atomic updates and reads."""
+    """Latest sample and recent history per source. Updates and reads are atomic."""
 
     def __init__(
         self,
-        sources: Iterable[SensorSource],
+        sources: Iterable[SensorSource] = (),
         *,
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._sources: dict[str, SensorSource] = {}
-        for source in sources:
-            if source.id in self._sources:
-                raise ValueError("Duplicate sensor source ID")
-            if len(self._sources) >= MAX_SENSOR_SOURCES:
-                raise ValueError(f"At most {MAX_SENSOR_SOURCES} sensor sources may be configured")
-            self._sources[source.id] = source
-        self._clock = clock
-        self._monotonic = monotonic
-        self._latest: dict[str, _Sample] = {}
+        self._channels: dict[str, _Channel] = {}
+        self._clock, self._monotonic = clock, monotonic
         self._lock = Lock()
+        self.configure(sources)
 
-    def put_camera(self, source_id: str, captured_at: float, jpeg: bytes) -> SensorObservation:
-        source = self._source(source_id, "camera")
-        captured_at = self._capture_time(captured_at)
-        return self._put(source, captured_at, _jpeg_frame(jpeg))
-
-    def put_wifi(
-        self, source_id: str, captured_at: float, reading: WifiOccupancy
-    ) -> SensorObservation:
-        source = self._source(source_id, "wifi_occupancy")
-        captured_at = self._capture_time(captured_at)
-        if not isinstance(reading, WifiOccupancy):
-            raise ValueError("Expected a Wi-Fi occupancy estimate")
-        return self._put(source, captured_at, reading)
-
-    def observe(self, source_id: str) -> SensorObservation:
-        source = self._source(source_id)
+    def configure(self, sources: Iterable[SensorSource], *, owner: str = "default") -> None:
+        """Replace every source belonging to ``owner``."""
+        added = {source.id: _Channel(source, owner) for source in sources}
         with self._lock:
-            return self._observe(source, self._monotonic())
+            kept = {k: c for k, c in self._channels.items() if c.owner != owner}
+            if clash := kept.keys() & added.keys():
+                raise ValueError(f"Duplicate sensor source ID: {sorted(clash)}")
+            self._channels = kept | added
 
-    def observations(self) -> list[SensorMetadata]:
-        """List agent-visible observations at one local clock tick, without image bytes."""
+    def put(self, source_id: str, value: float, captured_at: float | None = None) -> None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("A scalar reading must be a number")
+        if not math.isfinite(value):
+            raise ValueError("A scalar reading must be finite")
+        with self._lock:
+            channel = self._stamp(source_id, "scalar", captured_at)
+            channel.value = float(value)
+            channel.history.append((channel.received - channel.lag, channel.value))
+
+    def put_frame(self, source_id: str, jpeg: bytes, captured_at: float | None = None) -> None:
+        self._require(source_id, "camera")
+        size = _jpeg_size(jpeg)
+        with self._lock:
+            channel = self._stamp(source_id, "camera", captured_at)
+            channel.jpeg, channel.size = jpeg, size
+
+    def read(self, source_id: str) -> Reading:
+        with self._lock:
+            return self._read(self._require(source_id), self._monotonic())
+
+    def readings(self) -> list[Reading]:
         with self._lock:
             now = self._monotonic()
-            return [self._observe(source, now).metadata for source in self._sources.values()]
+            return [self._read(channel, now) for channel in self._channels.values()]
 
-    def _source(self, source_id: str, kind: SensorKind | None = None) -> SensorSource:
-        source = self._sources.get(source_id)
-        if source is None:
-            raise ValueError("Unknown sensor source")
-        if kind is not None and source.kind != kind:
-            raise ValueError("Payload kind does not match the sensor source")
-        return source
+    def window(self, source_id: str, seconds: float, points: int = 24) -> dict:
+        """Summarize recent history so an agent can see a trend, not only the last value."""
+        if not 0 < seconds <= 3600:
+            raise ValueError("window_s must be between 0 and 3600")
+        with self._lock:
+            channel = self._require(source_id, "scalar")
+            now = self._monotonic()
+            samples = [(now - at, value) for at, value in channel.history if now - at <= seconds]
+        if not samples:
+            return {"window_s": seconds, "samples": 0}
+        values = [value for _, value in samples]
+        step = max(1, math.ceil(len(samples) / points))
+        series = []
+        for start in range(0, len(samples), step):
+            chunk = samples[start : start + step]
+            series.append(
+                {
+                    "s_ago": round(sum(age for age, _ in chunk) / len(chunk), 1),
+                    "mean": round(sum(v for _, v in chunk) / len(chunk), 3),
+                }
+            )
+        return {
+            "window_s": seconds,
+            "samples": len(samples),
+            "min": min(values),
+            "max": max(values),
+            "mean": round(sum(values) / len(values), 3),
+            "series": series,
+        }
+
+    def _require(self, source_id: str, kind: str | None = None) -> _Channel:
+        channel = self._channels.get(source_id)
+        if channel is None:
+            raise ValueError(f"Unknown sensor source: {source_id}")
+        if kind is not None and channel.source.kind != kind:
+            raise ValueError(f"{source_id} is not a {kind} source")
+        return channel
+
+    def _stamp(self, source_id: str, kind: str, captured_at: float | None) -> _Channel:
+        """Accept only samples newer than the last one, and never from the future."""
+        channel = self._require(source_id, kind)
+        now = self._clock()
+        captured_at = now if captured_at is None else captured_at
+        if isinstance(captured_at, bool) or not isinstance(captured_at, (int, float)):
+            raise ValueError("Capture time must be Unix seconds")
+        if not math.isfinite(captured_at) or captured_at < 0:
+            raise ValueError("Capture time must be finite, nonnegative Unix seconds")
+        if captured_at > now + MAX_FUTURE_S:
+            raise ValueError("Capture time is too far in the future")
+        if captured_at <= channel.captured_at:
+            raise ValueError("Capture time must be newer than the last accepted sample")
+        channel.captured_at = float(captured_at)
+        channel.received = self._monotonic()
+        channel.lag = max(0.0, now - captured_at)
+        return channel
 
     @staticmethod
-    def _capture_time(captured_at: float) -> float:
-        try:
-            return _CAPTURE_TIME.validate_python(captured_at)
-        except ValidationError as exc:
-            raise ValueError("Capture time must be finite, nonnegative Unix seconds") from exc
-
-    def _put(
-        self,
-        source: SensorSource,
-        captured_at: float,
-        payload: _CameraFrame | WifiOccupancy,
-    ) -> SensorObservation:
-        with self._lock:
-            received_at = self._clock()
-            received_monotonic = self._monotonic()
-            if captured_at > received_at + MAX_FUTURE_S:
-                raise ValueError("Capture time is too far in the future")
-            previous = self._latest.get(source.id)
-            if previous is not None and captured_at <= previous.captured_at:
-                raise ValueError("Capture time must be newer than the last accepted sample")
-            self._latest[source.id] = _Sample(payload, captured_at, received_at, received_monotonic)
-            return self._observe(source, received_monotonic)
-
-    def _observe(self, source: SensorSource, now: float) -> SensorObservation:
-        metadata = source.model_dump()
-        sample = self._latest.get(source.id)
-        if sample is None:
-            return SensorObservation(SensorMetadata(**metadata, status="missing"))
-
-        age_s = max(0.0, sample.received_at - sample.captured_at) + (
-            now - sample.received_monotonic
-        )
-        metadata.update(captured_at=sample.captured_at, received_at=sample.received_at, age_s=age_s)
-        if age_s >= source.max_age_s:
-            return SensorObservation(SensorMetadata(**metadata, status="stale"))
-        if isinstance(sample.payload, WifiOccupancy):
-            return SensorObservation(
-                SensorMetadata(**metadata, status="fresh", occupancy=sample.payload)
-            )
-        frame = sample.payload
-        return SensorObservation(
-            SensorMetadata(**metadata, status="fresh", width=frame.width, height=frame.height),
-            frame.jpeg,
+    def _read(channel: _Channel, now: float) -> Reading:
+        source = channel.source
+        if channel.captured_at == -math.inf:
+            return Reading(source, "missing")
+        # Age on the monotonic clock, so a wall-clock correction cannot revive old data.
+        age = channel.lag + now - channel.received
+        fresh = age < source.max_age_s
+        return Reading(
+            source,
+            "fresh" if fresh else "stale",
+            channel.value,
+            channel.captured_at,
+            age,
+            channel.size,
+            channel.jpeg if fresh else None,
         )

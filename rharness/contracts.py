@@ -28,12 +28,9 @@ class Skill(Contract):
     name: Name
     description: str = Field(min_length=1, max_length=4096)
     params_schema: dict[str, JsonValue]
-    zones: list[Name]
+    zones: list[Name] = Field(default_factory=list)
     zone_param: Name | None = None
-    effect: Literal["relocate", "sort", "clean", "move", "grasp"] | None = None
     nominal_duration_s: float | None = Field(default=None, gt=0, le=3600.0)
-    preconditions: list[str] = Field(default_factory=list, max_length=16)
-    postconditions: list[str] = Field(default_factory=list, max_length=16)
 
     @model_validator(mode="after")
     def check(self) -> Self:
@@ -78,12 +75,16 @@ class Skill(Contract):
 
 
 class Manifest(Contract):
+    """What one robot is and can do. Publishing it is all it takes to join the fleet."""
+
     id: Name
     policy: str = Field(min_length=1, max_length=128)
     mode: Mode = "autonomous"
     hardware: str = Field(min_length=1, max_length=128)
     skills: list[Skill] = Field(max_length=64)
     cameras: list[Name] = Field(default_factory=list, max_length=16)
+    # Certifications that exempt the robot from matching site interlocks, such as "ex".
+    ratings: list[Name] = Field(default_factory=list, max_length=16)
 
     @model_validator(mode="after")
     def unique_names(self) -> Self:
@@ -119,15 +120,63 @@ class TaskRef(Contract):
     task_id: Name
 
 
+class Check(Contract):
+    """An outcome the harness measures for itself, whatever the robot reports.
+
+    Name either a scalar ``sensor`` or an ``entity`` with one of its ``attribute`` names. The
+    condition must become true within ``within_s`` and stay true for ``hold_s``. A stale or
+    missing sensor never satisfies a check.
+    """
+
+    sensor: Name | None = None
+    entity: Name | None = None
+    attribute: Name | None = None
+    op: Literal["<", "<=", "==", "!=", ">=", ">"]
+    value: float | int | bool | str
+    within_s: float = Field(default=30.0, gt=0, le=600)
+    hold_s: float = Field(default=0.0, ge=0, le=120)
+
+    @model_validator(mode="after")
+    def one_subject(self) -> Self:
+        if (self.sensor is None) == (self.entity is None):
+            raise ValueError("a check names either a sensor or an entity")
+        if (self.entity is None) != (self.attribute is None):
+            raise ValueError("an entity check needs an attribute")
+        if self.op in ("<", "<=", ">=", ">") and (
+            isinstance(self.value, bool) or not isinstance(self.value, (int, float))
+        ):
+            raise ValueError("an ordered comparison needs a number")
+        if self.hold_s >= self.within_s:
+            raise ValueError("hold_s must be shorter than within_s")
+        return self
+
+    def __str__(self) -> str:
+        subject = self.sensor or f"{self.entity}.{self.attribute}"
+        return f"{subject} {self.op} {self.value}"
+
+    def passes(self, measured: JsonValue) -> bool:
+        if self.op in ("==", "!="):
+            return (measured == self.value) == (self.op == "==")
+        if isinstance(measured, bool) or not isinstance(measured, (int, float)):
+            return False
+        return {
+            "<": measured < self.value,
+            "<=": measured <= self.value,
+            ">=": measured >= self.value,
+            ">": measured > self.value,
+        }[self.op]
+
+
 class Task(Contract):
     id: Name
     robot: Name
     skill: Name
     params: dict[str, JsonValue] = Field(default_factory=dict)
-    timeout_s: float = Field(default=60.0, gt=0, le=3600.0)
+    timeout_s: float = Field(default=120.0, gt=0, le=3600.0)
     depends_on: list[Name] = Field(default_factory=list, max_length=64)
     priority: int = Field(default=0, ge=-100, le=100)
     after_tasks: list[TaskRef] = Field(default_factory=list, max_length=16)
+    expect: list[Check] = Field(default_factory=list, max_length=8)
 
 
 class Plan(Contract):
@@ -152,9 +201,13 @@ class Plan(Contract):
 
 
 class Result(Contract):
+    """What a robot reports. ``data`` and ``image`` are its evidence for the agent."""
+
     success: bool
     summary: str
     image_uri: str | None = None
+    data: dict[str, JsonValue] = Field(default_factory=dict)
+    image: bytes | None = Field(default=None, repr=False)
 
 
 class StopUnconfirmed(RuntimeError):
@@ -162,6 +215,13 @@ class StopUnconfirmed(RuntimeError):
 
 
 class Backend(Protocol):
+    """A source of robots: a simulator, a ROS graph or your own driver.
+
+    Optional methods: ``validate_plan(tasks)`` to reject plans its robots cannot do,
+    ``capture(robot, camera)`` for on-demand images, ``telemetry()`` for console-only data and
+    ``install_routes(app, fleet, controls)`` for operator endpoints.
+    """
+
     async def start(self, fleet: Fleet) -> None: ...
     async def close(self) -> None: ...
     async def execute(

@@ -1,5 +1,0 @@
-agent,model,condition,complete,parallel_overlap,partial_preserved,validated,observed,blocks_sorted,living_remaining,desk_remaining,runs,calls,elapsed_s,cli_exit
-codex,gpt-6.2-sol,nominal,True,True,False,True,True,True,0,0,1,5,20.973,0
-codex,gpt-6.2-sol,fault,True,True,True,True,True,True,0,0,2,10,34.101,0
-claude,claude-sonnet-5-5,nominal,False,False,False,False,False,False,27,15,0,0,180.019,timeout
-claude,claude-sonnet-5-5,fault,False,False,False,False,False,False,27,15,0,0,180.026,timeout

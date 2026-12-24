@@ -74,7 +74,7 @@ function CameraStream({ url, alt }: CameraProps) {
   );
 }
 
-export function ExpandedFeed({ url, label, close, wide = false }: { url: string; label: string; close: () => void; wide?: boolean }) {
+export function ExpandedFeed({ url, label, close, still = false }: { url: string; label: string; close: () => void; still?: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const element = dialog.current;
@@ -83,9 +83,9 @@ export function ExpandedFeed({ url, label, close, wide = false }: { url: string;
   }, []);
 
   return (
-    <dialog ref={dialog} className={`feed-dialog${wide ? ' relay-dialog' : ''}`} onCancel={close} aria-label={label}>
+    <dialog ref={dialog} className="feed-dialog" onCancel={close} aria-label={label}>
       <header><h2>{label}</h2><button className="icon-button" type="button" onClick={close} aria-label="Close expanded camera"><X size={20} /></button></header>
-      <div className="feed-frame"><CameraImage url={url} alt={label} /></div>
+      <div className="feed-frame">{still ? <img className="camera-image" src={url} alt={label} /> : <CameraImage url={url} alt={label} />}</div>
     </dialog>
   );
 }

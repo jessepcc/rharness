@@ -1,5 +1,0 @@
-task,agent,model,effort,seconds,steps,error,agent_input_digest,rerendered_frame_digest,score,success,replay_key,max_mae
-stack_blocks,codex,gpt-6.3-astra,max,256.492,6,,1ef07acc79d1f7c4a3ea626f4258bba35a1e0e50d8946b3d994889e0f711f657,99307eccae2de5d0035f2b7b8281340cdb7a9092e9816727250c9ece0c5d1358,100.0,True,xr01,0.8648611111111111
-stack_blocks,claude,claude-opus-5-5,max,900.202,0,timeout,1ef07acc79d1f7c4a3ea626f4258bba35a1e0e50d8946b3d994889e0f711f657,,,,,
-press_by_number,codex,gpt-6.3-astra,max,57.232,6,,88a969d6e535e608ed1aa05ec2e086326fcefdd8f8434479cc253a9bf6f9bfc8,e08bfc4f6f6b5a4a1e1fd5638b797147d83a338a347146fa6610b20610a82470,100.0,True,xr03,0.5202430555555555
-press_by_number,claude,claude-opus-5-5,max,337.674,7,,88a969d6e535e608ed1aa05ec2e086326fcefdd8f8434479cc253a9bf6f9bfc8,5e69e0b1ea13cf6849a079e7aff9bf2ab821724999011ecf41341296a135b2bf,100.0,True,xr04,0.49657335069444447

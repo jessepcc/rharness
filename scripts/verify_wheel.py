@@ -51,8 +51,9 @@ def main() -> int:
             raise RuntimeError("wheel metadata is missing the Apache-2.0 SPDX license expression")
         if not any(path.endswith(".dist-info/licenses/LICENSE") for path in files):
             raise RuntimeError("wheel is missing its Apache-2.0 license text")
-        if "rharness/assets/relay.xml" not in files or "rharness/assets/relay.json" not in files:
-            raise RuntimeError("wheel is missing relay simulator model data")
+        models = {f"rharness/sim/assets/{name}.xml" for name in ("scout", "drone", "operator")}
+        if not models <= files:
+            raise RuntimeError("wheel is missing simulator model data")
         if "rharness/web/dist/THIRD-PARTY-NOTICES.txt" not in files:
             raise RuntimeError("wheel is missing runtime library and font notices")
         if "rharness/web/dist/index.html" not in files:
@@ -77,7 +78,7 @@ def main() -> int:
         env = os.environ.copy()
         env.pop("PYTHONPATH", None)
         server = subprocess.Popen(
-            [str(cli), "--backend", "relay", "--port", str(port)],
+            [str(cli), "--port", str(port)],
             cwd=root,
             env=env,
             stdout=log,
@@ -113,9 +114,9 @@ def main() -> int:
 
             status, state = request(base + "/api/state")
             robots = json.loads(state)["robots"]
-            if status != 200 or len(robots) != 2 or not all(r["online"] for r in robots):
+            if status != 200 or len(robots) != 4 or not all(r["online"] for r in robots):
                 raise RuntimeError("installed API did not return an online fleet")
-            print(f"Wheel install, console assets, and relay API passed: {wheel.name}")
+            print(f"Wheel install, console assets, and simulator passed: {wheel.name}")
         finally:
             server.terminate()
             try:

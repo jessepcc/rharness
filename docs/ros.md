@@ -1,10 +1,10 @@
 # ROS 2 Jazzy
 
-`RosBackend` discovers any robot publishing a valid, fresh `/<id>/s1_manifest` topic (any valid `Name` ID, any `hardware` string, any declared `cameras`).
+The harness finds any robot that publishes a valid manifest on the same `ROS_DOMAIN_ID`. Your robots do not need to import `rharness`.
 
-## Build and run the demo
+## Try it
 
-On Ubuntu 24.04 with ROS 2 Jazzy and Python 3.12:
+This runs the simulated site as ROS nodes and connects the harness to it over DDS only. On Ubuntu 24.04 with ROS 2 Jazzy:
 
 ```sh
 source /opt/ros/jazzy/setup.bash
@@ -17,37 +17,46 @@ source install/setup.bash
 cd ..
 export ROS_DOMAIN_ID=81 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 export MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1
-ros2 launch rharness_demo demo.launch.py
+ros2 launch rharness_demo demo.launch.py seed:=41 fleet:=scout=2,drone=1,operator=1
 ```
 
-In a second terminal with the same DDS environment:
+In a second terminal, source the same three environments, export the same two DDS variables, and run:
 
 ```sh
-source /opt/ros/jazzy/setup.bash
-source .venv/bin/activate
-source ros2/install/setup.bash
-export ROS_DOMAIN_ID=81 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 make web
 python -m rharness --backend ros
 ```
 
-## Transport contract
+## What a robot provides
 
-| Topic / Action | Interface | Notes |
+| Name | Type | Notes |
 | --- | --- | --- |
-| `/<id>/s1_manifest` | `std_msgs/msg/String` (transient-local) | JSON `Manifest` + `heartbeat_unix_s`, `status` (`ready` \| `busy`), optional `occupied_zones`. `data.id` must match `<id>`. |
-| `/<id>/execute_skill` | `rharness_interfaces/action/ExecuteSkill` | `skill_name`, `params_json`, `timeout_s` → `progress`, `status` → `success`, `summary`, `image_uri`. |
-| `/<id>/joint_states` | `sensor_msgs/msg/JointState` | Sensor-data QoS. |
-| `/<id>/<camera>/image_raw` | `sensor_msgs/msg/Image` (`rgb8`) | Subscribed dynamically for every camera in `manifest.cameras`. |
-| `/tf` | `tf2_msgs/msg/TFMessage` | `world` → `<id>/base_link`. |
-| `/rharness/environment_changed` | `std_msgs/msg/String` | Emits wake-worthy scene change events. |
-| `/rharness/entities` | `std_msgs/msg/String` | Optional JSON array of `Entity` objects merged into shared world state. |
+| `/<id>/s1_manifest` | `std_msgs/String`, transient local | JSON `Manifest`, plus `heartbeat_unix_s`, `status` (`ready` or `busy`) and optional `occupied_zones`. Repeat it: one older than 10 s is ignored |
+| `/<id>/execute_skill` | `rharness_interfaces/action/ExecuteSkill` | Returns `success`, `summary`, `data_json` and `image_jpeg`. Must obey cancel |
+| `/<id>/joint_states` | `sensor_msgs/JointState` | |
+| `/<id>/<camera>/image_raw` | `sensor_msgs/Image`, `rgb8` | One for each camera in the manifest |
+| `/tf` | `tf2_msgs/TFMessage` | `world` → `<id>/base_link` |
 
-Keep traffic on a local DDS domain. Optional filters: `RosBackend(allowed_robots={...}, allowed_hardware={...})`.
+## What a site can provide
 
-## Integration test
+All of these are optional.
+
+| Name | Type | Notes |
+| --- | --- | --- |
+| `/rharness/site` | `std_msgs/String`, transient local | A JSON [site](extensions.md#a-site) |
+| `/rharness/readings` | `std_msgs/String` | JSON list of `{"id", "value", "captured_at"}`. The time is optional |
+| `/rharness/sensors/<id>/image_raw` | `sensor_msgs/Image`, `rgb8` | A fixed camera from the site |
+| `/rharness/entities` | `std_msgs/String` | JSON list of `Entity` objects |
+| `/rharness/environment_changed` | `std_msgs/String` | A message that wakes the agent |
+
+Every DDS participant on the domain is trusted. To restrict discovery, construct `RosBackend(allowed_robots={...}, allowed_hardware={...})`.
+
+## Test
+
+With the environment above:
 
 ```sh
-ROS_DOMAIN_ID=81 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
-  MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 python -m pytest -q tests/test_ros_e2e.py
+python -m pytest -q tests/test_ros_e2e.py
 ```
+
+Without `rclpy`, this test is skipped and `tests/test_ros.py` covers the bridge with stand-in messages. CI runs both.

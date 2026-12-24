@@ -5,13 +5,17 @@ import json
 import sys
 
 import pytest
-from apartment_plan import DEMO
 
+from rharness.contracts import Check, Plan, Task
 from rharness.fleet import Fleet
 from rharness.ros import RosBackend
 
-ROBOT_IDS = ("arm_01", "vacuum_01")
-CAMERA_NAME = "camera_3p"
+ROBOTS = {
+    "scout_1": {"mast"},
+    "scout_2": {"mast"},
+    "drone_1": {"down", "gas"},
+    "operator_1": {"workspace"},
+}
 
 
 async def _eventually(predicate, timeout_s=15):
@@ -20,37 +24,10 @@ async def _eventually(predicate, timeout_s=15):
             await asyncio.sleep(0.05)
 
 
-async def test_simulated_clock_publisher_preserves_the_ros_node_clock(monkeypatch):
-    rclpy = pytest.importorskip("rclpy")
-    demo = pytest.importorskip("rharness_demo.node")
-    from rclpy.clock import Clock
-
-    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
-    monkeypatch.setenv("ROS_DOMAIN_ID", "81")
-    rclpy.init()
-    try:
-        node = demo.DemoNode()
-        try:
-            assert isinstance(node.get_clock(), Clock)
-            node._publish_state()
-            assert node.get_clock().now().nanoseconds > 0
-        finally:
-            node.destroy_node()
-    finally:
-        rclpy.try_shutdown()
-
-
-async def test_ros_demo_contract_and_skills(monkeypatch):
-    rclpy = pytest.importorskip("rclpy")
+async def test_simulated_site_over_ros(monkeypatch):
+    pytest.importorskip("rclpy")
     pytest.importorskip("rharness_interfaces.action")
     pytest.importorskip("rharness_demo.node")
-    from rclpy.executors import SingleThreadedExecutor
-    from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
-    from rosgraph_msgs.msg import Clock
-    from sensor_msgs.msg import CameraInfo, Image, JointState
-    from std_msgs.msg import String
-    from tf2_msgs.msg import TFMessage
-
     monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     monkeypatch.setenv("ROS_DOMAIN_ID", "81")
     process = await asyncio.create_subprocess_exec(
@@ -59,116 +36,83 @@ async def test_ros_demo_contract_and_skills(monkeypatch):
         "rharness_demo.node",
         "--ros-args",
         "-p",
-        "speed:=8.0",
+        "speed:=4.0",
+        "-p",
+        "seed:=5",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )
     backend = RosBackend()
     fleet = Fleet(backend)
-    rclpy.init()
-    observer = rclpy.create_node("rharness_test_observer")
-    executor = SingleThreadedExecutor()
-    executor.add_node(observer)
+
+    def ready():
+        assert process.returncode is None, "The ROS simulator exited before discovery"
+        return all(
+            (robot := fleet.robots.get(name)) is not None
+            and robot.online
+            and robot.pose
+            and set(robot.frames) == cameras
+            for name, cameras in ROBOTS.items()
+        )
 
     try:
         await fleet.start()
-
-        def available():
-            assert process.returncode is None, "ROS simulator exited before discovery"
-            return all(
-                (robot := fleet.robots.get(name)) is not None
-                and robot.online
-                and robot.pose
-                and CAMERA_NAME in robot.frames
-                for name in ROBOT_IDS
-            )
-
-        await _eventually(available, timeout_s=30)
-        assert fleet.snapshot("arm_01", CAMERA_NAME).startswith(b"\xff\xd8")
-        assert fleet.robots["arm_01"].joints
+        # The site, its instruments, robots and cameras all arrive through discovery.
+        await _eventually(ready, timeout_s=60)
         await _eventually(
-            lambda: {"cyan_block", "debris_living_room", "debris_desk"} <= set(fleet.entities),
-            timeout_s=15,
+            lambda: (
+                "flow_north" in {r.source.id for r in fleet.sensors.readings()}
+                and fleet.sensors.read("flow_north").status == "fresh"
+                and fleet.sensors.read("cctv").status == "fresh"
+                and "V1" in fleet.entities
+            ),
+            timeout_s=20,
         )
-
-        observed = {}
-        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        subscriptions = [
-            (Clock, "/clock", "clock", qos_profile_sensor_data),
-            (TFMessage, "/tf_static", "static", latched),
-            (JointState, "/arm_01/joint_states", "joints", qos_profile_sensor_data),
-            (Image, "/arm_01/camera_3p/image_raw", "image", qos_profile_sensor_data),
-            (CameraInfo, "/arm_01/camera_3p/camera_info", "info", qos_profile_sensor_data),
-            (String, "/arm_01/s1_manifest", "manifest", latched),
-        ]
-
-        def capture(key):
-            return lambda message: observed.__setitem__(key, message)
-
-        for message_type, topic, key, qos in subscriptions:
-            observer.create_subscription(message_type, topic, capture(key), qos)
-
-        def observed_topics():
-            executor.spin_once(timeout_sec=0)
-            return len(observed) == len(subscriptions)
-
-        await _eventually(observed_topics)
-        manifest = json.loads(observed["manifest"].data)
-        assert manifest["id"] == "arm_01"
-        assert manifest["status"] == "ready"
-        assert manifest["heartbeat_unix_s"] > 0
-        assert manifest["skills"][0]["name"] == "sort_blocks"
-        clock = observed["clock"].clock
-        assert (clock.sec, clock.nanosec) > (0, 0)
-        assert observed["joints"].name
-        image = observed["image"]
-        info = observed["info"]
-        assert image.header.frame_id == info.header.frame_id == "arm_01/camera_3p_optical_frame"
-        assert info.width == image.width and info.height == image.height and info.k[0] > 0
-        assert image.encoding == "rgb8" and len(image.data) == image.step * image.height
-        assert {
-            (tf.header.frame_id, tf.child_frame_id) for tf in observed["static"].transforms
-        } == {("world", f"{robot}/camera_3p_optical_frame") for robot in ROBOT_IDS}
+        assert fleet.describe_site()["documents"]
+        assert fleet.robots["scout_1"].joints
 
         rejected = await backend.execute(
-            "vacuum_01", "vacuum_room", {"room": "unknown"}, 5.0, lambda *_: None, asyncio.Event()
+            "scout_1", "inspect_bay", {"bay": "nowhere"}, 5.0, lambda *_: None, asyncio.Event()
         )
         assert not rejected.success and "rejected" in rejected.summary
 
-        cancel = asyncio.Event()
-        feedback = asyncio.Event()
+        cancel, feedback = asyncio.Event(), asyncio.Event()
         action = asyncio.create_task(
             backend.execute(
-                "vacuum_01",
-                "vacuum_room",
-                {"room": "living_room"},
-                20.0,
-                lambda *_: feedback.set(),
-                cancel,
+                "scout_2", "inspect_bay", {"bay": "bay_3"}, 60.0, lambda *_: feedback.set(), cancel
             )
         )
         try:
             await asyncio.wait_for(feedback.wait(), timeout=10)
         finally:
             cancel.set()
-            cancelled = await asyncio.wait_for(action, timeout=5)
-        assert not cancelled.success and "cancelled" in cancelled.summary.lower()
-        assert not fleet.quarantine
+            stopped = await asyncio.wait_for(action, timeout=10)
+        assert not stopped.success and not fleet.quarantine
 
-        run = fleet.dispatch(DEMO)
-        await _eventually(lambda: run.status != "running", timeout_s=75)
+        plan = Plan(
+            goal="Measure one bay",
+            tasks=[
+                Task(
+                    id="inspect",
+                    robot="scout_1",
+                    skill="inspect_bay",
+                    params={"bay": "bay_1"},
+                    expect=[Check(sensor="gas_test_1", op=">=", value=0)],
+                )
+            ],
+        )
+        run = fleet.dispatch(plan)
+        await _eventually(lambda: run.status != "running", timeout_s=90)
         assert run.status == "succeeded", run.view()
-        assert all(job.image_uri for job in run.jobs.values())
+        job = run.jobs["inspect"]
+        assert job.data and job.image.startswith(b"\xff\xd8") and job.checks[0]["passed"]
 
         process.terminate()
-        await asyncio.wait_for(process.wait(), timeout=10)
+        await asyncio.wait_for(process.wait(), timeout=15)
         assert process.returncode == 0
         await _eventually(lambda: all(not robot.online for robot in fleet.robots.values()))
     finally:
         await fleet.close()
-        executor.shutdown()
-        observer.destroy_node()
-        rclpy.try_shutdown()
         if process.returncode is None:
             process.terminate()
         try:

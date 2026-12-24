@@ -3,20 +3,23 @@ name: rharness
 description: Coordinate robots through the rharness MCP server. The agent plans; the harness validates, schedules, runs and verifies.
 ---
 
+You see the whole site. No robot does. Your value is in combining sources that each show only a part.
+
 ## Workflow
 
-1. Call `list_robots` to inspect online robots, modes, cameras, `occupied_zones` and closed skill schemas (`effect`, `nominal_duration_s`, `preconditions`, `postconditions`).
-2. Call `get_world_state` to read shared `entities`, `locks`, `blocked_zones`, `quarantine`, active/recent runs, `cursor` and `revision`. The `revision` changes when robots, entities, zones, runs or safety state change, not when you read or a robot reports motion. Call `get_snapshot` or `read_sensor` when visual or external sensor evidence is needed.
-3. Build a declarative task DAG (`Plan` with `goal` and `tasks`). Assign each task an `id`, `robot`, `skill`, schema-valid `params`, optional `timeout_s`, `priority` (`-100..100`), `depends_on`, and cross-run `after_tasks` (`{run_id, task_id}`). Run independent tasks on different robots in parallel. Never supply zone locks or invent skills.
-4. Call `validate_plan(plan, expected_revision?)` first. Fix any reported `error` and review `warnings` (such as currently occupied or blocked zones) before dispatching.
-5. Submit with `dispatch_plan(plan, expected_revision?)`, or for a single skill call `dispatch_skill(robot, skill, params, timeout_s?, expected_revision?, wait?)`. On revision-guarded workcells, always pass the latest `expected_revision` and `wait=true`.
-6. When not using `wait=true`, save the returned `run_id` and `cursor`, then call `wait_for_event(after=cursor)` and advance `cursor` on each response until the run reaches a terminal state. Do not re-dispatch after a lost response without reconciling via `get_world_state`.
-7. Verify outcomes from terminal task status, `entities` and camera snapshots. On failure, preserve unaffected branches and report incomplete work honestly. Never reset scenes or clear quarantine yourself; ask the operator to confirm physical stops.
-8. To stop work, call `cancel_skill(run_id, task_id?)` and wait for terminal confirmation.
+1. **Read the site.** Call `describe_site`, `list_robots` and `get_world_state`. Read every document: they can contradict the drawings.
+2. **Reason before moving.** Balance the meters. Ask what each reading rules out, and what else could explain it. A strong reading shows where something is, not where it came from.
+3. **Send robots for the evidence that separates your hypotheses.** Run independent tasks on different robots in one `dispatch_plan`. Use `validate_plan` when you are unsure of a plan.
+4. **Give tasks `expect` checks.** State the outcome that you need in terms of a sensor or an entity attribute, not only that the robot finished.
+5. **Follow with `wait_for_event`,** passing the last `cursor`. Read `get_task_result` for numbers and photos. Act as soon as the evidence is enough: you can start a safe step while other robots are still looking.
+6. **Finish on measurements.** Compare the final `get_world_state` with the goal, and report what you measured.
 
-## Parcel relay
+## Things to know
 
-- Read `parcel` and `station` records from `entities` (or `relay` summary). Identify `source`, `destination`, `blocked` flags and each robot's live `relocate` skill schema.
-- Choose open stations reachable by the assigned robots. Minimize total straight-line station-to-station distance unless the operator specifies another objective.
-- Submit one `dispatch_plan` chain where each leg picks up at the previous leg's `target` and lists the previous task ID in `depends_on`.
-- After the run finishes, verify the run succeeded, `parcel.held_by` is null, and `parcel.zone` equals the destination ID. Inspect a snapshot and report the handoff station and run ID.
+- A task waits by itself for its zone and for an entry rule. Its message says what it is waiting for. If a robot is refused entry, send a rated robot to take a reading, or remove the cause.
+- A gas test or any other reading expires. Schedule the test just before the step that needs it.
+- `depends_on` orders tasks in one plan. `after_tasks` waits for a task in another run. If a prerequisite fails, everything after it is blocked, so send a new plan for the rest.
+- A cancelled robot stops where it is and can block others. Send it home or give it a new task.
+- After a lost response, call `get_world_state` before dispatching again.
+- If a robot is quarantined, plan around it and ask the operator to check it. Do not try to clear it yourself.
+- Use only the rharness tools. The console and its HTTP endpoints belong to the operator.

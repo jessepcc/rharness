@@ -21,8 +21,6 @@ class Robot:
     pose: list[float] = field(default_factory=list)
     joints: dict[str, float] = field(default_factory=dict)
     frames: dict[str, bytes] = field(default_factory=dict)
-    recording: bool = False
-    samples: int = 0
     occupied_zones: frozenset[str] = frozenset()
 
     def view(self) -> dict:
@@ -31,8 +29,6 @@ class Robot:
             "online": self.online,
             "pose": self.pose,
             "joints": self.joints,
-            "recording": self.recording,
-            "samples": self.samples,
             "occupied_zones": sorted(self.occupied_zones),
         }
 
@@ -48,6 +44,7 @@ class Board:
         self.world_revision = 0
         self.seq = 0
         self.cursor = 0
+        self.tool_calls = 0
         self._entity_groups: dict[str, dict[str, Entity]] = {}
         self._updates = asyncio.Event()
         self._wakes = asyncio.Event()
@@ -78,6 +75,7 @@ class Board:
             self.cursor = self.seq
             self._wakes.set()
             self._wakes = asyncio.Event()
+        self.tool_calls += kind == "tool"
         # A tool-call log entry records an agent's request; it does not change the world.
         self.changed(world=kind != "tool")
 

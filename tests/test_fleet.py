@@ -1,67 +1,13 @@
 import asyncio
 
 import pytest
-from apartment_plan import DEMO
+from fakes import ARM, DEMO, MANIFESTS, ROVER, single
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
 from rharness import fleet as scheduler
-from rharness.contracts import Plan, Result, Skill, StopUnconfirmed, Task, TaskRef
-from rharness.fleet import Fleet
+from rharness.contracts import Plan, Skill, StopUnconfirmed, Task, TaskRef
 from rharness.mcp_server import create_mcp
-from rharness.sim import ARM, MANIFESTS, VACUUM
-
-
-class Controlled:
-    """Resolve robot futures explicitly so the tests never depend on a racing motion."""
-
-    def __init__(self):
-        self.calls = asyncio.Queue()
-        self.pending = {}
-
-    async def start(self, fleet):
-        self.fleet = fleet
-        for manifest in MANIFESTS.values():
-            fleet.register(manifest)
-
-    async def close(self):
-        pass
-
-    async def execute(self, robot, skill, params, timeout_s, feedback, cancel):
-        assert robot not in self.pending
-        finished = asyncio.get_running_loop().create_future()
-        self.pending[robot] = (finished, feedback, cancel)
-        self.calls.put_nowait((robot, params.get("room")))
-        try:
-            return await finished
-        finally:
-            del self.pending[robot]
-
-    async def started(self):
-        return await asyncio.wait_for(self.calls.get(), timeout=1)
-
-    async def complete(self, robot, success=True):
-        self.pending[robot][0].set_result(Result(success=success, summary="done"))
-        await asyncio.sleep(0)
-
-
-@pytest.fixture
-async def fleet():
-    f = Fleet(Controlled(), grace_s=0.1)
-    await f.start()
-    yield f
-    await f.close()
-
-
-def single(robot=ARM, room="desk", **kwargs):
-    spec = Task(
-        id="test",
-        robot=robot,
-        skill="sort_blocks" if robot == ARM else "vacuum_room",
-        params={} if robot == ARM else {"room": room},
-        **kwargs,
-    )
-    return Plan(goal="test", tasks=[spec])
 
 
 @pytest.mark.parametrize(
@@ -79,8 +25,7 @@ def test_reject_invalid_graph(deps):
         Plan(
             goal="invalid",
             tasks=[
-                Task(id=id, robot=ARM, skill="sort_blocks", depends_on=parents)
-                for id, parents in deps
+                Task(id=id, robot=ARM, skill="work", depends_on=parents) for id, parents in deps
             ],
         )
 
@@ -90,8 +35,8 @@ def test_reject_invalid_graph(deps):
     [
         {"robot": "absent"},
         {"skill": "fly"},
-        {"params": {"room": "garage"}},
-        {"params": {"room": "desk", "zones": []}},
+        {"params": {"zone": "garage"}},
+        {"params": {"zone": "north", "zones": []}},
         {"params": {}},
     ],
 )
@@ -111,30 +56,29 @@ def test_agent_cannot_inject_locks_or_unbounded_timeouts():
         {"timeout_s": float("inf")},
     ]:
         with pytest.raises(ValidationError):
-            Task(id="a", robot=ARM, skill="sort_blocks", **fields)
+            Task(id="a", robot=ARM, skill="work", **fields)
     with pytest.raises(ValidationError):
         Skill(
             name="x",
             description="x",
             params_schema={"$ref": "https://example.com/schema"},
-            zones=[],
         )
 
 
 async def test_demo_parallelism_handoff_and_snapshots(fleet):
     b = fleet.backend
     run = fleet.dispatch(DEMO)
-    assert {await b.started(), await b.started()} == {(ARM, None), (VACUUM, "living_room")}
-    assert fleet.resources()[1] == {"desk": ARM, "living_room": VACUUM}
-    fleet.frame(ARM, "camera_3p", b"before")
-    await b.complete(VACUUM)
+    assert {await b.started(), await b.started()} == {(ARM, None), (ROVER, "south")}
+    assert fleet.resources()[1] == {"north": ARM, "south": ROVER}
+    fleet.frame(ARM, "cam", b"before")
+    await b.complete(ROVER)
     assert b.calls.empty()
     await b.complete(ARM)
-    assert await b.started() == (VACUUM, "desk")
-    fleet.frame(ARM, "camera_3p", b"after")
-    assert run.jobs["desk_cleared"].image == b"before"
-    assert fleet.resources()[1] == {"desk": VACUUM}
-    await b.complete(VACUUM)
+    assert await b.started() == (ROVER, "north")
+    fleet.frame(ARM, "cam", b"after")
+    assert run.jobs["north_work"].image == b"before"
+    assert fleet.resources()[1] == {"north": ROVER}
+    await b.complete(ROVER)
     assert run.status == "succeeded" and fleet.resources() == (set(), {})
 
 
@@ -143,9 +87,9 @@ async def test_failure_blocks_only_descendants(fleet):
     await fleet.backend.started()
     await fleet.backend.started()
     await fleet.backend.complete(ARM, False)
-    assert run.jobs["desk_floor_clean"].status == "blocked"
-    assert run.jobs["living_room_clean"].status == "running"
-    await fleet.backend.complete(VACUUM)
+    assert run.jobs["north_patrol"].status == "blocked"
+    assert run.jobs["south_patrol"].status == "running"
+    await fleet.backend.complete(ROVER)
     assert run.status == "failed" and fleet.backend.calls.empty()
 
 
@@ -154,9 +98,9 @@ async def test_run_blocked_by_a_failed_cross_run_prerequisite_reports_failed(fle
     await fleet.backend.started()
     later = Task(
         id="later",
-        robot=VACUUM,
-        skill="vacuum_room",
-        params={"room": "living_room"},
+        robot=ROVER,
+        skill="patrol",
+        params={"zone": "south"},
         after_tasks=[TaskRef(run_id=first.id, task_id="test")],
     )
     second = fleet.dispatch(Plan(goal="after", tasks=[later]))
@@ -171,12 +115,12 @@ async def test_cancelled_prerequisite_keeps_the_run_cancelled(fleet):
     chain = Plan(
         goal="chain",
         tasks=[
-            Task(id="sort", robot=ARM, skill="sort_blocks"),
+            Task(id="sort", robot=ARM, skill="work"),
             Task(
                 id="clean",
-                robot=VACUUM,
-                skill="vacuum_room",
-                params={"room": "desk"},
+                robot=ROVER,
+                skill="patrol",
+                params={"zone": "north"},
                 depends_on=["sort"],
             ),
         ],
@@ -211,12 +155,12 @@ async def test_agent_revision_ignores_reads_and_motion_but_not_world_changes(fle
     fleet.backend.pending[ARM][1](0.5, "Halfway")
     assert (await call("get_world_state"))["revision"] == running
 
-    other = single(VACUUM, room="living_room").model_dump()
+    other = single(ROVER, zone="south").model_dump()
     stale = await call("validate_plan", plan=other, expected_revision=revision)
     assert not stale["valid"] and "Stale revision" in stale["error"]
     with pytest.raises(ToolError, match="Stale revision"):
         await call("dispatch_plan", plan=other, expected_revision=revision)
-    fleet.observe(VACUUM, occupied_zones=["living_room"])
+    fleet.observe(ROVER, occupied_zones=["south"])
     assert (await call("get_world_state"))["revision"] > running
 
     await fleet.backend.complete(ARM)
@@ -227,26 +171,26 @@ async def test_cross_run_zone_gate_and_cancel_handshake(fleet):
     b = fleet.backend
     first = fleet.dispatch(single())
     await b.started()
-    second = fleet.dispatch(single(VACUUM))
+    second = fleet.dispatch(single(ROVER))
     assert second.jobs["test"].status == "queued"
     fleet.cancel(first.id)
     assert b.pending[ARM][2].is_set()
     assert first.jobs["test"].status == "cancelling"
-    assert fleet.resources()[1] == {"desk": ARM} and b.calls.empty()
+    assert fleet.resources()[1] == {"north": ARM} and b.calls.empty()
     await b.complete(ARM)
     assert first.status == "cancelled"
-    assert await b.started() == (VACUUM, "desk")
-    await b.complete(VACUUM)
+    assert await b.started() == (ROVER, "north")
+    await b.complete(ROVER)
 
 
 async def test_same_robot_cannot_run_twice_even_in_different_zones(fleet):
-    fleet.dispatch(single(VACUUM, "living_room"))
-    run = fleet.dispatch(single(VACUUM))
+    fleet.dispatch(single(ROVER, "south"))
+    run = fleet.dispatch(single(ROVER))
     assert run.jobs["test"].status == "queued"
     fleet.cancel(run.id)
     assert run.status == "cancelled"
     await fleet.backend.started()
-    await fleet.backend.complete(VACUUM)
+    await fleet.backend.complete(ROVER)
     assert fleet.backend.calls.empty()
 
 
@@ -270,16 +214,16 @@ async def test_progress_is_not_a_replan_event(fleet):
 async def test_lost_ack_latches_zone_and_isolates_conflicting_queue(fleet):
     run = fleet.dispatch(single())
     await fleet.backend.started()
-    other = fleet.dispatch(single(VACUUM))
+    other = fleet.dispatch(single(ROVER))
     fleet.backend.pending[ARM][0].set_exception(StopUnconfirmed("server disappeared"))
     await asyncio.sleep(0)
     assert run.status == other.status == "failed"
-    assert fleet.resources()[1] == {"desk": ARM}
+    assert fleet.resources()[1] == {"north": ARM}
     with pytest.raises(ValueError, match="quarantined"):
-        fleet.dispatch(single(VACUUM))
-    fleet.dispatch(single(VACUUM, "living_room"))
-    assert await fleet.backend.started() == (VACUUM, "living_room")
-    await fleet.backend.complete(VACUUM)
+        fleet.dispatch(single(ROVER))
+    fleet.dispatch(single(ROVER, "south"))
+    assert await fleet.backend.started() == (ROVER, "south")
+    await fleet.backend.complete(ROVER)
 
 
 async def test_ignored_cancellation_hits_watchdog(fleet):
@@ -291,7 +235,7 @@ async def test_ignored_cancellation_hits_watchdog(fleet):
         while not fleet.quarantine:
             await fleet.wait_for_update(fleet.revision)
     assert run.jobs["test"].status == "timed_out"
-    assert fleet.resources()[1]["desk"] == ARM
+    assert fleet.resources()[1]["north"] == ARM
 
 
 async def test_heartbeat_loss_stops_and_reconnect_does_not_restart(fleet):
@@ -310,8 +254,8 @@ async def test_heartbeat_loss_stops_and_reconnect_does_not_restart(fleet):
 async def test_queued_skill_revalidated_on_manifest_change(fleet):
     fleet.dispatch(single())
     await fleet.backend.started()
-    queued = fleet.dispatch(single(VACUUM))
-    fleet.register(MANIFESTS[VACUUM].model_copy(update={"skills": []}))
+    queued = fleet.dispatch(single(ROVER))
+    fleet.register(MANIFESTS[ROVER].model_copy(update={"skills": []}))
     assert queued.status == "failed"
     await fleet.backend.complete(ARM)
     assert fleet.backend.calls.empty()
@@ -342,7 +286,7 @@ async def test_uncertain_cancel_reports_failure_and_keeps_reservation(fleet):
     fleet.backend.pending[ARM][0].set_exception(StopUnconfirmed("no terminal result"))
     await asyncio.sleep(0)
     assert run.status == "failed"
-    assert fleet.resources()[1] == {"desk": ARM}
+    assert fleet.resources()[1] == {"north": ARM}
     assert "Stop unconfirmed" in run.jobs["test"].message
 
 
@@ -368,7 +312,7 @@ async def test_register_takes_a_snapshot_of_mutable_capabilities(fleet):
 
     fleet.dispatch(single())
     assert await fleet.backend.started() == (ARM, None)
-    assert fleet.resources()[1] == {"desk": ARM}
+    assert fleet.resources()[1] == {"north": ARM}
     await fleet.backend.complete(ARM)
 
 
@@ -386,12 +330,12 @@ async def test_expired_task_never_sends_goal(fleet, monkeypatch):
 async def test_backend_coroutine_cancellation_immediately_quarantines_resources(fleet):
     run = fleet.dispatch(single())
     await fleet.backend.started()
-    other = fleet.dispatch(single(VACUUM))
+    other = fleet.dispatch(single(ROVER))
     fleet.backend.pending[ARM][0].cancel()
     await asyncio.sleep(0)
 
     assert run.status == other.status == "failed"
-    assert fleet.resources()[1] == {"desk": ARM}
+    assert fleet.resources()[1] == {"north": ARM}
 
 
 async def test_late_driver_error_cannot_replace_watchdog_outcome(fleet, monkeypatch):
@@ -414,20 +358,22 @@ async def test_late_driver_error_cannot_replace_watchdog_outcome(fleet, monkeypa
     assert sum(event["kind"] == "safety" for event in fleet.events) == 1
 
 
-async def test_summary_keeps_recent_finishes_in_completion_order(fleet):
+async def test_world_keeps_recent_finishes_in_completion_order(fleet):
     older = fleet.dispatch(single())
     await fleet.backend.started()
     completed = []
     for _ in range(4):
-        run = fleet.dispatch(single(VACUUM, "living_room"))
+        run = fleet.dispatch(single(ROVER, "south"))
         await fleet.backend.started()
-        await fleet.backend.complete(VACUUM)
+        await fleet.backend.complete(ROVER)
         completed.append(run.id)
 
-    active = fleet.dispatch(single(VACUUM, "living_room"))
+    active = fleet.dispatch(single(ROVER, "south"))
     await fleet.backend.started()
     await fleet.backend.complete(ARM)
 
-    ids = [run["id"] for run in fleet.summary()["runs"]]
+    ids = [run["id"] for run in fleet.world()["runs"]]
     assert ids == [active.id, *completed[-2:], older.id]
-    await fleet.backend.complete(VACUUM)
+    # An event wait leaves out what the agent already saw finish.
+    assert [run["id"] for run in fleet.world(since=fleet.cursor)["runs"]] == [active.id]
+    await fleet.backend.complete(ROVER)

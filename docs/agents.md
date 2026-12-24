@@ -1,62 +1,47 @@
 # Connecting an agent
 
-Start the server locally:
+Start the server with `make demo`. The endpoint is `http://127.0.0.1:8000/mcp`: Streamable HTTP, loopback only, no login.
+
+| Client | Setup |
+| --- | --- |
+| Claude Code | `claude mcp add --transport http --scope local rharness http://127.0.0.1:8000/mcp` |
+| Codex | `codex mcp add rharness --url http://127.0.0.1:8000/mcp` |
+| Antigravity | Put `{"mcpServers": {"rharness": {"serverUrl": "http://127.0.0.1:8000/mcp"}}}` in `.agents/mcp_config.json` |
+| DeepSeek Harness | Add a Streamable HTTP server at that address in the MCP manager, with no headers |
+
+The [skill](../skills/rharness/SKILL.md) teaches the workflow. Claude Code and clients that read `.agents/skills` find it when they start in this checkout.
+
+## Tools
+
+| Tool | Use |
+| --- | --- |
+| `describe_site` | The fixed picture: goal, zones, sensors with units, entry rules, documents |
+| `list_robots` | Robots with their ratings, cameras and skill schemas |
+| `get_world_state` | The current picture: poses, readings, entities, closed zones, runs |
+| `read_sensor`, `get_snapshot` | One sensor's history, or an image |
+| `validate_plan` | Check a task graph without running it |
+| `dispatch_plan`, `dispatch_skill` | Start work |
+| `wait_for_event` | Sleep until a result, alarm or fault, then get the new picture |
+| `get_task_result` | What a robot measured, its checks and its photo |
+| `cancel` | Stop a task or a run |
+
+Nothing here plans. No tool names the leak, and the console marks the simulator's ground truth as hidden from agents.
+
+## Measure an agent
 
 ```sh
-make demo
+.venv/bin/python -m benchmarks.run --agent claude --seeds 100-104
 ```
 
-MCP endpoint (Streamable HTTP, loopback only, no auth): `http://127.0.0.1:8000/mcp`.
+`--agent` takes `claude`, `codex` or `agy` and uses the CLI you are signed in to, so this makes live model calls. Each incident gets a fresh server and an empty working folder, and the client may use only the harness tools. Results go to `benchmark-results/latest`.
 
-## Client setup
+| Column | Meaning |
+| --- | --- |
+| `solved` | The leak is shut off, and every other consumer has at least 3 bar |
+| `isolated_at_s` | Simulated seconds from the agent's first call until the leak lost its supply |
+| `released_m3` | Gas released |
+| `exposure_s` | Seconds that a robot without the `ex` rating spent in gas |
+| `outage_s` | Consumer-seconds without supply, leaving out the leaking section |
+| `tool_calls` | MCP calls |
 
-### Codex
-
-```sh
-codex mcp add rharness --url http://127.0.0.1:8000/mcp
-codex
-```
-
-### Claude Code
-
-```sh
-claude mcp add --transport http --scope local rharness http://127.0.0.1:8000/mcp
-claude
-```
-
-### Antigravity
-
-Add to `.agents/mcp_config.json` in the checkout:
-
-```json
-{
-  "mcpServers": {
-    "rharness": { "serverUrl": "http://127.0.0.1:8000/mcp" }
-  }
-}
-```
-
-### DeepSeek Harness
-
-Add a Streamable HTTP server named `rharness` at `http://127.0.0.1:8000/mcp` with no headers in the MCP manager.
-
-## Agent-only planning
-
-There is no server-side route planner or `deliver_parcel` tool. Every backend exposes the same MCP surface:
-
-- `list_robots`, `get_world_state`, `get_snapshot`, `read_sensor` (when configured)
-- `validate_plan` (dry-run, zero side effects)
-- `dispatch_plan`, `dispatch_skill` (optional `expected_revision` and `wait=true`)
-- `wait_for_event`, `cancel_skill`
-
-Example prompt:
-
-> Use only rharness MCP. Deliver the parcel to the opposite dock. Validate your plan with `validate_plan` before calling `dispatch_plan`. Minimize total straight-line carry distance. Wait for completion and report the run ID, handoff and final location.
-
-## Benchmarks
-
-- **Parcel relay (plan-only):** `.venv/bin/python -m benchmarks.run codex --layouts 1 --level brief --out benchmark-results/relay-smoke`
-- **Apartment (mixed robot):** `.venv/bin/python -m benchmarks.apartment codex --out benchmark-results/apt-smoke` (add `--fault` for mid-run failure recovery; [results](apartment-trials.md))
-- **Export relay CSV:** `.venv/bin/python -m benchmarks.report benchmark-results/main > benchmark-results/main.csv`
-
-Archived historical relay comparison results live in [agent-comparison.md](agent-comparison.md) and `docs/agent-trials.csv`.
+The simulation runs in real time by default, so a slow agent releases more gas. Without `--agent`, the scripted policy in [benchmarks/policy.py](../benchmarks/policy.py) runs instead.

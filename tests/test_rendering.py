@@ -1,83 +1,82 @@
-"""Exercise the real offscreen renderer and scene worker."""
+"""Exercise the real offscreen renderer on its worker thread, including the software fallback."""
 
 import io
+import os
 import sys
 import threading
 
-import mujoco
 import numpy as np
 import pytest
 from PIL import Image
 
-from rharness import rendering
+if sys.platform == "darwin":
+    os.environ.setdefault("MUJOCO_GL", "cgl")
+
+import mujoco
+
 from rharness.fleet import Fleet
-from rharness.relay import RelayBackend
-from rharness.sim import CAMERA
+from rharness.rendering import Renderer
+from rharness.sim.backend import SimBackend
 
 macos = pytest.mark.skipif(sys.platform != "darwin", reason="CGL is specific to macOS")
 
 
 @pytest.mark.parametrize("software", [False, pytest.param(True, marks=macos)])
-async def test_shuffling_restores_the_camera_image(monkeypatch, software):
+async def test_a_reloaded_incident_restores_the_camera_image(monkeypatch, tmp_path, software):
     if software:
-        from mujoco.cgl import cgl
+        from mujoco import cgl
 
         def unavailable(*args, **kwargs):
-            raise cgl.CGLError("invalid pixel format")
+            raise cgl.cgl.CGLError("invalid pixel format")
 
-        monkeypatch.setattr(mujoco, "Renderer", unavailable)
-
-    backend = RelayBackend(seed=7)
+        monkeypatch.setattr(cgl, "GLContext", unavailable)
+        monkeypatch.setattr(mujoco, "GLContext", unavailable)
+    backend = SimBackend(seed=7, roster={"scout": 1})
     fleet = Fleet(backend)
 
-    def frame():
-        jpeg = fleet.snapshot(next(iter(fleet.robots)), CAMERA)
+    async def frame():
+        jpeg = await backend._run(backend._scene.jpeg, "overview", (480, 270))
         with Image.open(io.BytesIO(jpeg)) as image:
-            assert image.size == (backend.width, backend.height)
             return np.asarray(image, dtype=float)
 
     await fleet.start()
     try:
-        initial = frame()
-        assert initial.std() > 15
-        await backend.shuffle(19)
-        assert np.abs(frame() - initial).mean() > 1
-        await backend.shuffle(7)
+        initial = await frame()
+        assert initial.shape == (270, 480, 3) and initial.std() > 15
+        await backend.new_incident(19)
+        assert np.abs(await frame() - initial).mean() > 0.3
+        await backend.new_incident(7)
+        restored = await frame()
+        # Kept by pytest if the comparison fails.
+        both = np.hstack([initial, restored]).astype(np.uint8)
+        Image.fromarray(both).save(tmp_path / "before_and_after.png")
         # A valid JPEG can still be a black or corrupted framebuffer.
-        assert np.abs(frame() - initial).mean() < 1
+        assert np.abs(restored - initial).mean() < 0.3
     finally:
         await fleet.close()
 
 
-async def test_renderer_lifetime_is_serial_on_the_scene_worker(monkeypatch):
+async def test_one_worker_thread_owns_every_gl_context(monkeypatch):
     events = []
-    create_renderer = rendering.create_renderer
+    for name in ("__init__", "render", "close"):
+        original = getattr(Renderer, name)
 
-    class TracedRenderer:
-        def __init__(self, *args, **kwargs):
-            self.renderer = create_renderer(*args, **kwargs)
-            events.append(("open", threading.current_thread()))
+        def traced(self, *args, _name=name, _original=original, **kwargs):
+            events.append((_name, threading.current_thread()))
+            return _original(self, *args, **kwargs)
 
-        def update_scene(self, data, camera):
-            self.renderer.update_scene(data, camera)
-
-        def render(self):
-            events.append(("render", threading.current_thread()))
-            return self.renderer.render()
-
-        def close(self):
-            events.append(("close", threading.current_thread()))
-            self.renderer.close()
-
-    monkeypatch.setattr(rendering, "create_renderer", TracedRenderer)
-    backend = RelayBackend(seed=7)
+        monkeypatch.setattr(Renderer, name, traced)
+    backend = SimBackend(seed=7, roster={"scout": 1})
     fleet = Fleet(backend)
     await fleet.start()
     try:
-        await backend.shuffle(19)
+        await fleet.capture("scout_1", "mast")
+        await backend.new_incident(19)
     finally:
         await fleet.close()
-    assert [event for event, _ in events] == ["open", "render", "close"] * 2
+    names = [name for name, _ in events]
+    # The old context is released before the next one opens.
+    assert [n for n in names if n != "render"] == ["__init__", "close"] * 2 and "render" in names
     worker = events[0][1]
     assert all(thread is worker for _, thread in events)
     assert worker is not threading.main_thread() and not worker.is_alive()
@@ -85,21 +84,21 @@ async def test_renderer_lifetime_is_serial_on_the_scene_worker(monkeypatch):
 
 @macos
 async def test_macos_rejects_a_preloaded_window_backend(monkeypatch):
-    from mujoco import cgl, glfw
+    from mujoco import glfw
 
-    assert mujoco.GLContext is cgl.GLContext
     monkeypatch.setattr(mujoco, "GLContext", glfw.GLContext)
     with pytest.raises(RuntimeError, match="MUJOCO_GL=cgl"):
-        await Fleet(RelayBackend(seed=7)).start()
+        await Fleet(SimBackend(seed=7, roster={"scout": 1})).start()
 
 
 @macos
 async def test_macos_propagates_other_context_errors(monkeypatch):
-    from mujoco.cgl import cgl
+    from mujoco import cgl
 
     def invalid(*args, **kwargs):
-        raise cgl.CGLError("invalid context")
+        raise cgl.cgl.CGLError("invalid context")
 
-    monkeypatch.setattr(mujoco, "Renderer", invalid)
-    with pytest.raises(cgl.CGLError, match="invalid context"):
-        await Fleet(RelayBackend(seed=7)).start()
+    monkeypatch.setattr(cgl, "GLContext", invalid)
+    monkeypatch.setattr(mujoco, "GLContext", invalid)
+    with pytest.raises(cgl.cgl.CGLError, match="invalid context"):
+        await Fleet(SimBackend(seed=7, roster={"scout": 1})).start()

@@ -1,0 +1,54 @@
+<mujoco model="scout">
+  <!-- Tracked inspection rover. Two drive wheels carry it; the tracks are visual. -->
+  <default>
+    <geom contype="0" conaffinity="0" group="1"/>
+    <default class="hull"><geom contype="1" conaffinity="1" group="3" rgba="0 0 0 0"/></default>
+    <default class="wheel">
+      <geom type="ellipsoid" size=".16 .05 .16" contype="1" conaffinity="1" friction="1.2 .01 .001" priority="1" mass="2" rgba=".1 .11 .12 1"/>
+      <joint type="hinge" axis="0 1 0" damping=".05"/>
+    </default>
+    <default class="caster"><geom type="sphere" size=".06" contype="1" conaffinity="1" friction=".01 .001 .0001" priority="1" mass=".4" rgba=".1 .11 .12 1"/></default>
+  </default>
+  <asset>
+    <material name="shell" rgba=".95 .96 .97 1" specular=".5" shininess=".6"/>
+    <material name="accent" rgba=".05 .55 .5 1" specular=".5" shininess=".6"/>
+    <material name="track" rgba=".09 .1 .11 1"/>
+    <material name="dark" rgba=".16 .18 .21 1" specular=".4"/>
+    <material name="lens" rgba=".03 .05 .08 1" specular="1" shininess="1"/>
+    <material name="steel" rgba=".62 .66 .7 1" specular=".8" shininess=".7"/>
+  </asset>
+  <worldbody>
+    <body name="base" pos="0 0 .16">
+      <freejoint name="root"/>
+      <geom class="hull" type="box" size=".46 .34 .1" pos="0 0 .14" mass="24"/>
+      <geom type="box" size=".34 .2 .07" pos="0 0 .16" material="shell"/>
+      <geom type="box" size=".26 .16 .035" pos="-.04 0 .265" material="accent"/>
+      <geom type="box" size=".03 .18 .045" pos=".36 0 .15" material="dark"/>
+      <geom type="cylinder" size=".024 .008" pos=".392 .1 .16" zaxis="1 0 0" rgba="1 1 .85 1"/>
+      <geom type="cylinder" size=".024 .008" pos=".392 -.1 .16" zaxis="1 0 0" rgba="1 1 .85 1"/>
+      <geom type="capsule" size=".125" fromto="-.3 .28 .02 .3 .28 .02" material="track"/>
+      <geom type="capsule" size=".125" fromto="-.3 -.28 .02 .3 -.28 .02" material="track"/>
+      <geom type="box" size=".3 .062 .1" pos="0 .28 .02" material="track"/>
+      <geom type="box" size=".3 .062 .1" pos="0 -.28 .02" material="track"/>
+      <geom type="box" size=".24 .01 .035" pos="0 .345 .03" material="accent"/>
+      <geom type="box" size=".24 .01 .035" pos="0 -.345 .03" material="accent"/>
+      <geom type="cylinder" size=".022 .2" pos="-.12 0 .46" material="steel"/>
+      <geom type="box" size=".07 .1 .055" pos="-.12 0 .7" material="dark"/>
+      <geom type="cylinder" size=".035 .015" pos="-.12 .11 .7" zaxis="0 1 0" material="lens"/>
+      <geom type="cylinder" size=".018 .015" pos="-.18 .1 .68" zaxis="0 1 0" material="lens"/>
+      <geom type="cylinder" size=".045 .03" pos="-.12 0 .785" material="accent"/>
+      <geom type="capsule" size=".012" fromto=".18 .1 .28 .18 .62 .72" material="steel"/>
+      <geom type="sphere" size=".035" pos=".18 .62 .72" material="accent"/>
+      <site name="sniffer" pos=".18 .66 .74"/>
+      <camera name="mast" pos="-.12 .14 .72" xyaxes="1 0 0 0 .12 1" fovy="62"/>
+      <body name="wheel_l" pos="0 .28 0"><joint name="wheel_l" class="wheel"/><geom class="wheel"/></body>
+      <body name="wheel_r" pos="0 -.28 0"><joint name="wheel_r" class="wheel"/><geom class="wheel"/></body>
+      <geom class="caster" pos=".32 .2 -.097"/><geom class="caster" pos=".32 -.2 -.097"/>
+      <geom class="caster" pos="-.32 .2 -.097"/><geom class="caster" pos="-.32 -.2 -.097"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <velocity name="wheel_l" joint="wheel_l" kv="14" forcerange="-40 40"/>
+    <velocity name="wheel_r" joint="wheel_r" kv="14" forcerange="-40 40"/>
+  </actuator>
+</mujoco>
