@@ -61,16 +61,36 @@ async def test_no_evidence_means_no_entry_and_the_task_starts_when_evidence_arri
     assert run.status == "succeeded"
 
 
-async def test_any_fresh_high_reading_denies_entry_and_expires(fleet):
+async def test_a_high_reading_keeps_the_zone_shut_after_it_expires_until_that_sensor_is_low(fleet):
     fleet.sensors.put("gas", 1.0)
     fleet.sensors.put("gas_test", 30.0)
     run = fleet.dispatch(single(ARM))
     await asyncio.sleep(0.12)
     assert run.jobs["test"].status == "queued"
     assert "gas_test reads 30 % LEL, limit 10" in fleet.denied(ARM)["north"]
-    # The portable test goes stale, which leaves the clean fixed detector in charge.
+    # The portable test expires. A clean fixed detector must not reopen the zone by itself.
+    await asyncio.sleep(0.5)
+    fleet.sensors.put("gas", 1.0)
+    await asyncio.sleep(0.12)
+    assert fleet.sensors.read("gas_test").status == "stale"
+    assert run.jobs["test"].status == "queued"
+    assert "gas_test last read 30 % LEL and has expired" in fleet.denied(ARM)["north"]
+    # A retest that is lower, but not clearly below the limit, is not enough.
+    fleet.sensors.put("gas_test", 9.0)
+    await asyncio.sleep(0.12)
+    assert run.jobs["test"].status == "queued"
+    fleet.sensors.put("gas_test", 2.0)
     assert await fleet.backend.started() == (ARM, None)
     await fleet.backend.complete(ARM)
+
+
+async def test_an_expired_low_reading_does_not_shut_a_zone_that_another_sensor_watches(fleet):
+    fleet.sensors.put("gas_test", 2.0)
+    await asyncio.sleep(0.5)
+    fleet.sensors.put("gas", 1.0)
+    await asyncio.sleep(0.12)
+    assert fleet.sensors.read("gas_test").status == "stale"
+    assert fleet.denied(ARM) == {}
 
 
 async def test_a_tripped_interlock_reopens_only_clearly_below_its_limit(fleet):

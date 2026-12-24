@@ -17,7 +17,7 @@ You see the whole site. No robot does. Your value is in combining sources that e
 ## Things to know
 
 - A task waits by itself for its zone and for an entry rule. Its message says what it is waiting for. If a robot is refused entry, send a rated robot to take a reading, or remove the cause.
-- A gas test or any other reading expires. Schedule the test just before the step that needs it.
+- A gas test or any other reading expires. Schedule the test just before the step that needs it. A high reading keeps a zone shut even after it expires, so waiting does not help: send a robot to test again.
 - `depends_on` orders tasks in one plan. `after_tasks` waits for a task in another run. If a prerequisite fails, everything after it is blocked, so send a new plan for the rest.
 - A cancelled robot stops where it is and can block others. Send it home or give it a new task.
 - After a lost response, call `get_world_state` before dispatching again.

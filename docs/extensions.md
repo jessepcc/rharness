@@ -36,7 +36,7 @@ Write descriptions for the agent. Say what the skill measures, what it leaves be
 A site file describes a place, using the `Site` model in [rharness/site.py](../rharness/site.py). [examples/site.json](../examples/site.json) is a small one. Pass it with `--site`.
 
 - **Sensors** have a unit, a maximum age and optional alarm limits. Crossing a limit wakes the agent.
-- **Interlocks** close a zone until at least one of the listed sensors is fresh and all fresh ones are below the limit. A zone that closed reopens at 80% of the limit. A robot whose `ratings` include the interlock's `exempt` value may enter anyway.
+- **Interlocks** close a zone until at least one of the listed sensors is fresh and the last reading of every one is below the limit. A high reading keeps the zone closed even after it expires, until the same sensor reads below 80% of the limit. If that sensor has failed, repair it or take it out of the site file. A robot whose `ratings` include the interlock's `exempt` value may enter anyway.
 - **Documents** are text for the agent, such as drawings, permits and logs.
 
 Send readings over HTTP:

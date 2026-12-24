@@ -46,13 +46,13 @@ The scripted planner tests this by naming the leaking section from different set
 
 | Evidence | First 32 | Unseen 32 |
 | --- | --- | --- |
-| Robots only | 22 | 21 |
-| Fixed instruments and paperwork only | 14 | 12 |
+| Robots only | 20 | 18 |
+| Fixed instruments and paperwork only | 13 | 11 |
 | Everything together | 32 | 32 |
 
-These are simple rules, written by the author of the scenario. They show that the evidence is split, not the best that a cleverer planner could do with part of it. On the first 32, the robots-only figure moved between 20 and 22 across two runs, because the wind is turbulent and timing differs.
+These are simple rules, written by the author of the scenario. They show that the evidence is split, not the best that a cleverer planner could do with part of it. The two partial figures have moved by up to 3 between runs, because the wind is turbulent and timing differs. Everything together has found all 32 every time.
 
-The scripted planner solved all 64 incidents, isolating the leak after a median of 113 simulated seconds on the first 32 and 112 on the unseen 32. In one of the first 32, the unrated robot spent 0.05 s in gas before it withdrew. Rerun the first set with `make bench`, and the unseen set with `python -m benchmarks.run --seeds 100-131 --evidence`. The [results for each incident](docs/reference-trials.csv) are in the repository.
+The scripted planner solved all 64 incidents, isolating the leak after a median of 109 simulated seconds on the first 32 and 112 on the unseen 32. In one of the first 32, the unrated robot spent 0.1 s in gas before it withdrew. Rerun the first set with `make bench`, and the unseen set with `python -m benchmarks.run --seeds 100-131 --evidence`. The [results for each incident](docs/reference-trials.csv) are in the repository.
 
 ## How it works
 
@@ -103,7 +103,9 @@ Three rules hold whatever the agent asks for:
 
 Any client that speaks MCP over Streamable HTTP works. [Setup and tips](docs/agents.md) cover Claude Code, Codex, Antigravity and DeepSeek Harness. All of them get the same 11 tools and can load the same [skill](skills/rharness/SKILL.md).
 
-Three agents each ran the same three incidents once, on 24 December 2026. The incidents were chosen before the first run, and all nine sessions met the goal. These are medians, next to the scripted planner on the same incidents:
+Three agents each ran the same three incidents once, on 24 December 2026. The incidents were chosen before the first run, and all nine sessions met the goal. These are medians, next to the scripted planner on the same incidents.
+
+**All of these runs used the old entry rule**, at commit [`3991a42`](https://github.com/jessepcc/rharness/tree/3991a42). The agents have not been run again since the rule changed:
 
 | Planner | Leak stopped after | Gas released | Healthy consumers without supply | Unrated robot in gas |
 | --- | --- | --- | --- | --- |
@@ -112,9 +114,9 @@ Three agents each ran the same three incidents once, on 24 December 2026. The in
 | Antigravity, `gemini-4-neon-medium` | 115 s | 6.2 m³ | 201 s | Never |
 | Claude Code, `claude-sonnet-5-5` | 277 s | 10.6 m³ | 163 s | 2 of 3 incidents, 2.0 s in total |
 
-Supply loss is added up across consumers. The agents' clock ran in real time while they were thinking. One session per incident shows that agents can do this task, not which agent is best. The [session data](docs/live-agent-trials.csv) has a row for each run.
+Supply loss is added up across consumers. The agents' clock ran in real time while they were thinking. One session per incident shows that agents can do this task, not which agent is best. The [session data](docs/live-agent-trials.csv) has a row for each run, including the planner's.
 
-In the Claude Code sessions, the valve robot's own gas monitor made it withdraw four times. One of those entries shows a limit of the site's entry rule: a scout's gas test counts for 120 s, and after that a low reading from the fixed detector is enough to open the bay again.
+In the Claude Code sessions, the valve robot's own gas monitor made it withdraw four times. Before one of those entries, a scout had measured 27% LEL in the bay. Under the old rule that reading expired after 120 s, and a low reading from the fixed detector then opened the bay. Now a high reading keeps the bay shut until a scout tests it again. That does not rule out every withdrawal: gas can still drift into a bay after it tests clean.
 
 To measure your own agent, run `python -m benchmarks.run --agent claude --seeds 100-102`. This makes live model calls on your account.
 
