@@ -65,11 +65,12 @@ async def test_simulated_site_over_ros(monkeypatch):
                 and fleet.sensors.read("flow_north").status == "fresh"
                 and fleet.sensors.read("cctv").status == "fresh"
                 and "V1" in fleet.entities
+                # Only the operator has an arm.
+                and fleet.robots["operator_1"].joints
             ),
             timeout_s=20,
         )
         assert fleet.describe_site()["documents"]
-        assert fleet.robots["scout_1"].joints
 
         rejected = await backend.execute(
             "scout_1", "inspect_bay", {"bay": "nowhere"}, 5.0, lambda *_: None, asyncio.Event()
