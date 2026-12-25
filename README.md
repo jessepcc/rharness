@@ -93,7 +93,8 @@ Three rules hold whatever the agent asks for:
 | --- | --- |
 | A different simulated team | `make demo FLEET=scout=3,drone=2,operator=1` |
 | A robot with a Python API | Copy [examples/custom_robot.py](examples/custom_robot.py), 80 lines, and run `make example` |
-| ROS 2 robots | Publish a manifest topic and an action server. The harness finds them. See [ROS 2](docs/ros.md) |
+| An arm that runs MoveIt 2 | Name its positions in a [settings file](examples/panda_arm.json), then `python -m rharness --arm my_arm.json`. No code. See [robot arms](docs/moveit.md) |
+| Other ROS 2 robots | Publish a manifest topic and an action server. The harness finds them. See [ROS 2](docs/ros.md) |
 | Sensors that can send HTTP | List them in a [site file](examples/site.json) and `PUT` readings or JPEG frames |
 | A mix | Repeat `--backend`, such as `python -m rharness --backend sim --backend ros` |
 

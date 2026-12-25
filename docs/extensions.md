@@ -1,5 +1,7 @@
 # Extension points
 
+An arm that runs MoveIt 2 needs only a settings file. See [robot arms](moveit.md).
+
 ## A robot in Python
 
 [examples/custom_robot.py](../examples/custom_robot.py) is a complete robot. A backend has three methods:
