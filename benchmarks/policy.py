@@ -83,7 +83,8 @@ class Crew:
             held = {
                 match[1]
                 for task in mission["tasks"].values()
-                if (match := re.match(r"Waiting for (\w+) entry", task["message"]))
+                if task["status"] == "queued"
+                and (match := re.match(r"Waiting for (\w+) entry", task["message"]))
             }
             for bay in held:
                 last = runs.get(retests.get(bay, ""))

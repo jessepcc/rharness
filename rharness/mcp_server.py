@@ -110,7 +110,7 @@ def create_mcp(fleet: Fleet) -> FastMCP:
                 while job.status in PENDING:
                     await fleet.wait_for_update(fleet.revision)
             except asyncio.CancelledError:
-                fleet.cancel(run.id)
+                fleet.cancel(run.id, reason="Cancelled: the agent stopped waiting for it")
                 raise
         return _with_image({"cursor": fleet.cursor, **_evidence(run, job)}, job.image)
 
@@ -139,17 +139,19 @@ def create_mcp(fleet: Fleet) -> FastMCP:
     async def wait_for_event(after: int, timeout_s: float = 25) -> dict[str, object]:
         """Sleep until something matters after this cursor: a result, alarm, interlock or fault.
 
-        Returns the events and the current picture. Runs that finished earlier are left out.
+        Returns the events and what you need to react: tasks, closed zones, sensors in alarm and
+        entity values that have changed since the start. Steps you already saw succeed show only
+        their status. For the other readings, poses and entities, call get_world_state.
         """
         fleet.emit("tool", f"wait_for_event · after {after}")
         update = await fleet.wait_for_event(after, timeout_s)
-        return {**update, "world": fleet.world(since=after)}
+        return {**update, "world": fleet.update(since=after)}
 
     @tool
     async def cancel(run_id: str, task_id: str | None = None) -> dict[str, object]:
         """Stop one task or a whole run. Robots halt and confirm before their zones are freed."""
         fleet.emit("tool", f"cancel · {task_id or run_id}")
-        return fleet.cancel(run_id, task_id).brief()
+        return fleet.cancel(run_id, task_id, reason="Cancelled by the agent").brief()
 
     fleet.tools = tools
     return server

@@ -1,12 +1,14 @@
 import asyncio
 
+import httpx
 import pytest
 from fakes import ARM, DEMO, MANIFESTS, ROVER, single
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
 from rharness import fleet as scheduler
-from rharness.contracts import Plan, Skill, StopUnconfirmed, Task, TaskRef
+from rharness.api import create_app
+from rharness.contracts import Entity, Plan, Skill, StopUnconfirmed, Task, TaskRef
 from rharness.mcp_server import create_mcp
 
 
@@ -375,5 +377,80 @@ async def test_world_keeps_recent_finishes_in_completion_order(fleet):
     ids = [run["id"] for run in fleet.world()["runs"]]
     assert ids == [active.id, *completed[-2:], older.id]
     # An event wait leaves out what the agent already saw finish.
-    assert [run["id"] for run in fleet.world(since=fleet.cursor)["runs"]] == [active.id]
+    assert [run["id"] for run in fleet.update(since=fleet.cursor)["runs"]] == [active.id]
     await fleet.backend.complete(ROVER)
+
+
+async def test_an_update_shortens_only_the_steps_already_seen_to_succeed(fleet):
+    fleet.dispatch(DEMO)
+    await fleet.backend.started()
+    await fleet.backend.started()
+
+    def tasks(since):
+        return fleet.update(since=since)["runs"][0]["tasks"]
+
+    before = fleet.cursor
+    await fleet.backend.complete(ARM)
+    # A client that lost the reply asks again from the old cursor and still gets it all.
+    assert tasks(before)["north_work"] == {"robot": ARM, "status": "succeeded", "message": "done"}
+    assert tasks(fleet.cursor)["north_work"] == {"status": "succeeded"}
+    assert fleet.world()["runs"][0]["tasks"]["north_work"]["message"] == "done"
+    await fleet.backend.complete(ROVER)
+    await fleet.backend.started()
+    fleet.backend.pending[ROVER][1](0.4, "Halfway")
+    assert tasks(fleet.cursor)["north_patrol"]["message"] == "Halfway"
+    await fleet.backend.complete(ROVER)
+
+
+async def test_an_update_keeps_the_reason_for_a_failure(fleet):
+    chain = Plan(
+        goal="chain",
+        tasks=[
+            Task(id="first", robot=ARM, skill="work"),
+            Task(id="long", robot=ROVER, skill="patrol", params={"zone": "south"}),
+        ],
+    )
+    fleet.dispatch(chain)
+    await fleet.backend.started()
+    await fleet.backend.started()
+    await fleet.backend.complete(ARM, success=False)
+    task = fleet.update(since=fleet.cursor)["runs"][0]["tasks"]["first"]
+    assert task == {"robot": ARM, "status": "failed", "message": "done"}
+    await fleet.backend.complete(ROVER)
+
+
+async def test_an_update_lists_entity_values_that_have_ever_changed(fleet):
+    def valves(**positions):
+        fleet.set_entities(
+            Entity(id=k, kind="valve", label=k, attributes={"position": v, "reach_from": ["north"]})
+            for k, v in positions.items()
+        )
+
+    def changes():
+        return fleet.update(since=fleet.cursor)["entities"]
+
+    valves(V1="open", V2="open")
+    assert changes() == []
+    valves(V1="closed", V2="open")
+    assert changes() == [{"id": "V1", "attributes": {"position": "closed"}}]
+    # Back at its first value it is still listed, or the agent would believe it closed.
+    valves(V1="open", V2="open")
+    assert changes() == [{"id": "V1", "attributes": {"position": "open"}}]
+    valves(V1="open", V3="open")
+    first, second, third = changes()
+    assert first["id"] == "V1" and second == {"id": "V2", "removed": True}
+    assert third["label"] == "V3" and third["attributes"]["reach_from"] == ["north"]
+
+
+async def test_a_cancelled_task_says_who_cancelled_it(fleet):
+    fleet.dispatch(single())
+    await fleet.backend.started()  # The arm holds the zone, so each rover task stays queued.
+    app = httpx.ASGITransport(create_app(fleet))
+    async with httpx.AsyncClient(transport=app, base_url="http://127.0.0.1") as console:
+        by_agent, by_person = fleet.dispatch(single(ROVER)), fleet.dispatch(single(ROVER))
+        await create_mcp(fleet).call_tool("cancel", {"run_id": by_agent.id})
+        assert (await console.post(f"/api/runs/{by_person.id}/cancel")).status_code == 200
+    assert by_agent.jobs["test"].message == "Cancelled by the agent"
+    assert by_person.jobs["test"].message == "Cancelled by a person at the console"
+    assert fleet.events[-1]["message"].endswith("Cancelled by a person at the console")
+    await fleet.backend.complete(ARM)

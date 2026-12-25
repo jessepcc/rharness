@@ -257,6 +257,12 @@ async def test_world_is_compact_and_json_safe(fleet):
     assert world["sensors"]["gas"] == 2.0
     assert world["sensors"]["pressure"] == "no reading"
     assert world["sensors"]["cctv"] == "camera, missing"
+    update = json.loads(json.dumps(fleet.update(since=0)))
+    assert not {"goal", "sensors"} & update.keys() and update["alarms"] == {}
+    fleet.sensors.put("gas", 60.0)
+    await asyncio.sleep(0.12)
+    update = fleet.update(since=0)
+    assert update["alarms"] == {"gas": 60.0} and "gas reads 60" in update["entry_denied"]["north"]
     site = json.loads(json.dumps(fleet.describe_site()))
     assert site["goal"] == "Keep it safe" and site["documents"][0]["id"] == "rules"
     assert site["interlocks"][0]["exempt"] == "ex"

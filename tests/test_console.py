@@ -210,6 +210,8 @@ async def test_an_agent_session_over_mcp(console):
                         await call("wait_for_event", after=cursor, timeout_s=10)
                     ).structuredContent
                     cursor = update["cursor"]
+                    # Following a run must not resend the site each time.
+                    assert not {"goal", "sensors"} & update["world"].keys()
                     if any(
                         e["message"].startswith("Run") or "succeeded" in e["message"]
                         for e in update["events"]
