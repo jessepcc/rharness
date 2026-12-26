@@ -1,6 +1,6 @@
 # Extension points
 
-An arm that runs MoveIt 2 needs only a settings file. See [robot arms](moveit.md).
+An arm that runs [MoveIt 2](moveit.md) or [LeRobot](lerobot.md) needs only a settings file.
 
 ## A robot in Python
 
