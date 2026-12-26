@@ -337,15 +337,18 @@ class Fleet(Board):
         self._monitor = asyncio.create_task(self._supervise())
 
     def begin_shutdown(self) -> None:
-        """Stop admission and wake long-lived clients before the server drains."""
+        """Stop every robot and wake long-lived clients before the server drains.
+
+        The server waits for open requests first, and an agent may hold one until its task ends.
+        """
         if not self.closing:
             self.closing = True
             self.emit("server", "Server shutting down", wake=True)
+            for run in self.runs.values():
+                self.cancel(run.id, reason="Cancelled by the server shutting down")
 
     async def close(self) -> None:
         self.begin_shutdown()
-        for run in self.runs.values():
-            self.cancel(run.id, reason="Cancelled by the server shutting down")
         workers = [j.worker for j in self._jobs() if j.worker and not j.worker.done()]
         if workers:
             await asyncio.wait(workers, timeout=self.grace_s + 0.2)
@@ -425,7 +428,11 @@ class Fleet(Board):
         return jpeg if jpeg is not None else self.snapshot(robot, camera)
 
     def zone_holders(self) -> dict[str, set[str]]:
-        """All robots holding each zone: quarantine, active tasks, teleop, or persistent occupancy."""
+        """All robots holding each zone: quarantine, active tasks, teleop, or persistent occupancy.
+
+        A robot that goes offline does not leave its zones, so it holds them until it reports
+        again or a person releases them.
+        """
         holders: dict[str, set[str]] = {}
         for robot, zones in self.quarantine.items():
             for zone in zones:
@@ -439,9 +446,8 @@ class Fleet(Board):
                 for skill in r.manifest.skills:
                     for zone in skill.possible_zones():
                         holders.setdefault(zone, set()).add(robot)
-            if r.online:
-                for zone in r.occupied_zones:
-                    holders.setdefault(zone, set()).add(robot)
+            for zone in r.occupied_zones:
+                holders.setdefault(zone, set()).add(robot)
         return holders
 
     def resources(self) -> tuple[set[str], dict[str, str]]:
@@ -463,9 +469,8 @@ class Fleet(Board):
                     for zone in skill.possible_zones():
                         locks.setdefault(zone, robot)
         for robot, r in self.robots.items():
-            if r.online:
-                for zone in r.occupied_zones:
-                    locks.setdefault(zone, robot)
+            for zone in r.occupied_zones:
+                locks.setdefault(zone, robot)
         return busy, locks
 
     def register(self, manifest: Manifest) -> None:
@@ -614,6 +619,17 @@ class Fleet(Board):
         self.emit("safety", f"{robot} quarantine cleared · {reason}", wake=True)
         self._schedule()
 
+    def release_zones(self, robot: str) -> None:
+        """Operator-only release after confirming that an offline robot has left its zones."""
+        entry = self.robots.get(robot)
+        if entry is None or entry.online or not entry.occupied_zones:
+            raise ValueError(f"{robot} is not an offline robot that holds zones")
+        if robot in self.quarantine or robot in self._working():
+            raise ValueError(f"{robot} is quarantined or still has an active task")
+        zones, entry.occupied_zones = sorted(entry.occupied_zones), frozenset()
+        self.emit("safety", f"{robot} offline · {', '.join(zones)} released by a person", wake=True)
+        self._schedule()
+
     def _schedule(self) -> None:
         """No await inside admission. One event loop owns all reservations."""
         if self.closing:
@@ -681,7 +697,8 @@ class Fleet(Board):
             message = f"Waiting for {robot}"
         else:
             others = {h for z in job.zones for h in holders.get(z, ()) if h != robot}
-            message = f"Waiting for {', '.join(sorted(others))} to clear {', '.join(job.zones)}"
+            names = [h if self.robots[h].online else f"{h} (offline)" for h in sorted(others)]
+            message = f"Waiting for {', '.join(names)} to clear {', '.join(job.zones)}"
         job.message = message
 
     def _finish(self, job: Job, status: str, message: str) -> None:
@@ -694,7 +711,9 @@ class Fleet(Board):
     def _isolate(self, job: Job, reason: str) -> None:
         if job.status not in ACTIVE:
             return
-        self.quarantine[job.spec.robot] = job.zones
+        # The robot may still stand in the zone that it was leaving.
+        occupied = self.robots[job.spec.robot].occupied_zones
+        self.quarantine[job.spec.robot] = tuple(sorted({*job.zones, *occupied}))
         self.emit("safety", f"{job.spec.robot} quarantined · {reason}", wake=True)
         self._finish(
             job,
@@ -965,6 +984,7 @@ class Fleet(Board):
 
     def world(self) -> dict:
         """The agent's compact, current picture. Units and layout come from describe_site."""
+        self._entities_read = True
         working = self._working()
         return {
             "goal": self.describe_site()["goal"],

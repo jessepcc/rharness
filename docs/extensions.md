@@ -56,3 +56,5 @@ A camera takes a JPEG body at `PUT /api/sensors/<id>/frame`.
 ## Quarantine
 
 If a robot cannot confirm that it stopped, the harness locks the robot and its zones. After checking the robot, a person clears it in the console or with `POST /api/robots/<id>/quarantine/clear`.
+
+A robot that goes offline keeps the zones that it last reported, because it may still stand in them. They become free when it reports again, or when a person who has checked releases them in the console or with `POST /api/robots/<id>/zones/release`.

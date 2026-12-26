@@ -253,6 +253,35 @@ async def test_heartbeat_loss_stops_and_reconnect_does_not_restart(fleet):
     assert fleet.robots[ARM].online
 
 
+async def test_an_offline_robot_keeps_its_zones_until_a_person_releases_them(fleet):
+    fleet.observe(ARM, occupied_zones=["north"])
+    with pytest.raises(ValueError, match="not an offline robot"):
+        fleet.release_zones(ARM)
+    fleet.robots[ARM].last_seen -= 10
+    async with asyncio.timeout(1):
+        while fleet.robots[ARM].online:
+            await fleet.wait_for_update(fleet.revision)
+    assert fleet.resources()[1] == {"north": ARM}
+    run = fleet.dispatch(single(ROVER))
+    assert run.jobs["test"].message == f"Waiting for {ARM} (offline) to clear north"
+    app = httpx.ASGITransport(create_app(fleet))
+    async with httpx.AsyncClient(transport=app, base_url="http://127.0.0.1") as console:
+        path = f"/api/robots/{ARM}/zones/release"
+        assert (await console.post(path)).status_code == 200
+        assert (await console.post(path)).status_code == 409
+    assert await fleet.backend.started() == (ROVER, "north")
+    await fleet.backend.complete(ROVER)
+
+
+async def test_a_quarantine_covers_the_zone_that_the_robot_was_leaving(fleet):
+    fleet.observe(ROVER, occupied_zones=["south"])
+    fleet.dispatch(single(ROVER))
+    await fleet.backend.started()
+    fleet.backend.pending[ROVER][0].set_exception(StopUnconfirmed("lost"))
+    await asyncio.sleep(0)
+    assert fleet.quarantine == {ROVER: ("north", "south")}
+
+
 async def test_queued_skill_revalidated_on_manifest_change(fleet):
     fleet.dispatch(single())
     await fleet.backend.started()
@@ -279,6 +308,21 @@ async def test_shutdown_wakes_event_waiters_and_stops_admission(fleet):
     assert update["events"][-1]["kind"] == "server"
     with pytest.raises(ValueError, match="shutdown"):
         fleet.dispatch(single())
+
+
+async def test_shutdown_stops_a_robot_that_an_agent_waits_for(fleet):
+    """The server closes only after the open request, which lasts as long as the task."""
+    call = {"robot": ARM, "skill": "work", "params": {}, "wait": True}
+    waiting = asyncio.create_task(create_mcp(fleet).call_tool("dispatch_skill", call))
+    await fleet.backend.started()
+    fleet.begin_shutdown()
+    assert fleet.backend.pending[ARM][2].is_set()
+    await fleet.backend.complete(ARM, success=False)
+    result = (await asyncio.wait_for(waiting, timeout=1)).structuredContent
+    assert (result["status"], result["message"]) == (
+        "cancelled",
+        "Cancelled by the server shutting down",
+    )
 
 
 async def test_uncertain_cancel_reports_failure_and_keeps_reservation(fleet):
@@ -440,6 +484,18 @@ async def test_an_update_lists_entity_values_that_have_ever_changed(fleet):
     first, second, third = changes()
     assert first["id"] == "V1" and second == {"id": "V2", "removed": True}
     assert third["label"] == "V3" and third["attributes"]["reach_from"] == ["north"]
+
+
+async def test_entities_that_appear_after_the_agent_looked_are_announced(fleet):
+    valve = Entity(id="V1", kind="valve", label="V1", attributes={"position": "open"})
+    fleet.set_entities([valve], namespace="early")
+    cursor = fleet.cursor  # Nobody has looked yet, so there is nothing to announce.
+    assert not (await fleet.wait_for_event(cursor, 0.01))["events"]
+    await create_mcp(fleet).call_tool("get_world_state", {})
+    fleet.set_entities([], namespace="late")
+    fleet.set_entities([valve.model_copy(update={"id": "V2"})], namespace="late")
+    (event,) = (await fleet.wait_for_event(cursor, 1))["events"]
+    assert event["message"] == "New entities, call get_world_state · V2"
 
 
 async def test_a_cancelled_task_says_who_cancelled_it(fleet):

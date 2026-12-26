@@ -125,6 +125,18 @@ describe('operator console', () => {
     expect(post).toHaveBeenCalledWith('/api/robots/operator_1/quarantine/clear', undefined);
   });
 
+  it('releases the zones of an offline robot, but not while it is quarantined', async () => {
+    const offline = { ...bare, robots: [{ ...scout, online: false }, operator] };
+    provide({ ...offline, quarantine: { scout_1: ['bay_1'] } });
+    const { unmount } = render(<App />);
+    expect(screen.queryByRole('button', { name: /^Release/ })).toBeNull();
+    unmount();
+    provide(offline);
+    render(<App />);
+    await click('Release bay_1 from scout_1');
+    expect(post).toHaveBeenCalledWith('/api/robots/scout_1/zones/release', undefined);
+  });
+
   it('disables commands while the runtime is disconnected', () => {
     provide({ ...sim, runs: [run()] }, 'offline');
     render(<App />);

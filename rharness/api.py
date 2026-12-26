@@ -170,6 +170,11 @@ def create_app(fleet: Fleet, web_root: Path | None = None) -> FastAPI:
         fleet.clear_quarantine(robot)
         return {"robot": robot, "quarantine": fleet.quarantine}
 
+    @app.post("/api/robots/{robot}/zones/release")
+    async def release_zones(robot: str):
+        fleet.release_zones(robot)
+        return {"robot": robot}
+
     @app.post("/api/runs/{run_id}/tasks/{task_id}/cancel")
     async def cancel_task(run_id: str, task_id: str):
         return fleet.cancel(run_id, task_id, reason=FROM_CONSOLE).view()

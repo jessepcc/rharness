@@ -57,6 +57,7 @@ class Board:
         # Which values of each entity have ever changed. Names, not old values: a valve that
         # was closed and opened again must still be reported, or an agent keeps the wrong state.
         self._entity_changes: dict[str, set[tuple[str, ...]]] = {}
+        self._entities_read = False  # An agent has asked for the world.
         self._updates = asyncio.Event()
         self._wakes = asyncio.Event()
 
@@ -132,6 +133,13 @@ class Board:
                 self._note_changes(before, group)
             self._entity_groups[namespace] = group
             self.changed(world=True)
+            if group and not before and self._entities_read:
+                # Too many to repeat in every update, and the agent's picture lacks them.
+                self.emit(
+                    "scene",
+                    f"New entities, call get_world_state · {', '.join(group)}",
+                    wake=True,
+                )
 
     def _note_changes(self, before: dict[str, Entity], after: dict[str, Entity]) -> None:
         for key in before.keys() | after.keys():

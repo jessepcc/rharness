@@ -186,6 +186,22 @@ function Quarantine({ state, perform, disabled }: { state: RuntimeState; perform
   );
 }
 
+function OfflineHolds({ state, perform, disabled }: { state: RuntimeState; perform: Perform; disabled: boolean }) {
+  const held = state.robots.filter((robot) => !robot.online && robot.occupied_zones.length > 0 && !(robot.id in state.quarantine));
+  if (!held.length) return null;
+  return (
+    <div className="notice negative" role="status">
+      <CircleAlert size={18} />
+      <div><strong>Offline robot still holds a zone</strong><span>The zone stays reserved until the robot reports again. Release it only if the robot has left.</span></div>
+      {held.map(({ id, occupied_zones: zones }) => (
+        <button key={id} className="button secondary" type="button" disabled={disabled} onClick={() => perform(`/api/robots/${encodeURIComponent(id)}/zones/release`)}>
+          Release {zones.join(', ')} from {id}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export default function App() {
   const { state, connection } = useRuntime();
   const [selected, setSelected] = useState('');
@@ -243,6 +259,7 @@ export default function App() {
         {state ? (
           <>
             <Quarantine state={state} perform={perform} disabled={disabled} />
+            <OfflineHolds state={state} perform={perform} disabled={disabled} />
             {state.mission && <Score mission={state.mission} />}
             <div className="grid">
               <div className="column">
