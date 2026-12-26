@@ -10,7 +10,7 @@ import pytest
 from fakes import settled
 from pydantic import ValidationError
 
-from rharness import moveit
+from rharness import moveit, stations
 from rharness.contracts import Plan, Task
 from rharness.fleet import Fleet
 from rharness.moveit import ArmSettings, MoveItBackend, read_group, resolve
@@ -185,9 +185,9 @@ class Rig(MoveItBackend):
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
-    monkeypatch.setattr(moveit, "HEARTBEAT_S", 0.02)
-    monkeypatch.setattr(moveit, "STOP_S", 0.6)
-    monkeypatch.setattr(moveit, "STILL_S", 0.03)
+    monkeypatch.setattr(stations, "HEARTBEAT_S", 0.02)
+    monkeypatch.setattr(stations, "STOP_S", 0.6)
+    monkeypatch.setattr(stations, "STILL_S", 0.03)
 
 
 @pytest.fixture
@@ -438,7 +438,7 @@ async def test_the_console_says_what_a_missing_arm_waits_for(bench):
     rig.arm.mover.ready = True
     await online(fleet)
     rig.sensing.cancel()  # The joint readings stop.
-    rig.arm.heard -= moveit.JOINTS_MAX_AGE_S
+    rig.arm.heard -= stations.JOINTS_MAX_AGE_S
     await asyncio.sleep(0.05)
     assert "no fresh joint positions" in fleet.events[-1]["message"]
     seen = fleet.robots["arm_1"].last_seen
@@ -454,7 +454,7 @@ async def test_another_device_without_a_position_does_not_hide_the_arm(bench):
     _, fleet = await bench(rig)
     assert (await online(fleet)).joints.keys() == {"lift", "turn", "belt"}
     rig.joints["turn"] = math.nan
-    rig.arm.heard -= moveit.JOINTS_MAX_AGE_S
+    rig.arm.heard -= stations.JOINTS_MAX_AGE_S
     await asyncio.sleep(0.05)
     assert "no fresh joint positions" in fleet.events[-1]["message"]
 
