@@ -92,6 +92,7 @@ class Rig(MoveItBackend):
         self.joints = joints or {"lift": 0.0, "turn": 0.0}
         self.log, self.step, self.stalled = [], 0.1, False
         self.code, self.lies, self.runaway = Codes.SUCCESS, False, False
+        self.short, self.jammed = {}, False  # Joints that stop early, and a stuck gripper.
         self.parameters = {
             "robot_description_semantic": SRDF,
             "default_planning_pipeline": "ompl",
@@ -143,6 +144,7 @@ class Rig(MoveItBackend):
             c.joint_name: c.position for c in goal.request.goal_constraints[0].joint_constraints
         }
         self.log.append(target)
+        target = {joint: value - self.short.get(joint, 0) for joint, value in target.items()}
 
         def outcome(status, code):
             return status, SimpleNamespace(error_code=SimpleNamespace(val=code, message=""))
@@ -170,6 +172,8 @@ class Rig(MoveItBackend):
 
     async def grip(self, goal, handle):
         self.log.append(goal.command.position)
+        if self.jammed:  # Some controllers call this a success.
+            return SUCCEEDED, SimpleNamespace(position=0.0, stalled=True, reached_goal=False)
         closing = goal.command.position == 0
         stalled = self.stalled and closing
         return (ABORTED if stalled else SUCCEEDED), SimpleNamespace(
@@ -270,6 +274,20 @@ async def test_a_cancelled_arm_is_measured_to_be_still(bench):
     assert robot.occupied_zones == {"home_1", "tray_a"}
 
 
+async def test_an_arm_stopped_after_backing_out_holds_both_stations(bench):
+    rig, fleet = await bench(Rig(joints=dict(A_IN)))
+    robot = await online(fleet)
+    rig.step = 0.02
+    run = await do(fleet, "move_to", "tray_b")
+    async with asyncio.timeout(3):
+        while rig.joints["turn"] > -0.8:  # noqa: ASYNC110 - nearly at the other tray
+            await asyncio.sleep(0.005)
+    fleet.cancel(run.id)
+    await settled(fleet, run)
+    assert run.status == "cancelled" and rig.log == [A_ABOVE, B_ABOVE]
+    assert robot.occupied_zones == {"tray_a", "tray_b"}
+
+
 async def test_an_arm_that_moves_after_a_confirmed_cancel_is_quarantined(bench):
     rig, fleet = await bench()
     await online(fleet)
@@ -297,11 +315,50 @@ async def test_silence_from_the_action_server_is_not_a_stop(bench):
     rig.arm.mover.running.cancel()
 
 
+async def test_losing_moveit_locks_the_tray_that_the_arm_was_leaving(bench):
+    rig, fleet = await bench(Rig(joints=dict(A_IN)))
+    robot = await online(fleet)
+    fleet.heartbeat_s = 0.2
+
+    async def never(goal, handle):
+        await asyncio.Event().wait()
+
+    rig.arm.mover.behave = never
+    run = await do(fleet, "move_to", "tray_b")
+    await asyncio.sleep(0.05)
+    rig.arm.mover.ready = False
+    await settled(fleet, run)
+    assert not robot.online and fleet.quarantine == {"arm_1": ("tray_a", "tray_b")}
+    # Cleared, but still offline: nobody has said that it left the tray.
+    fleet.clear_quarantine("arm_1")
+    assert fleet.zone_holders()["tray_a"] == {"arm_1"}
+    rig.arm.mover.running.cancel()
+
+
+async def test_a_goal_that_moveit_accepts_too_late_is_cancelled(bench):
+    rig, fleet = await bench()
+    await online(fleet)
+    accepted, cancelled = Future(), []
+    rig.arm.mover.send_goal_async = lambda goal: accepted
+    run = await do(fleet, "move_to", "tray_a")
+    await asyncio.sleep(0.05)
+    fleet.cancel(run.id)
+    await settled(fleet, run)
+    assert "arm_1" in fleet.quarantine and not cancelled
+    handle = SimpleNamespace(accepted=True, get_result_async=Future)
+    handle.cancel_goal_async = lambda: cancelled.append(True)
+    accepted.set_result(handle)
+    await asyncio.sleep(0.05)
+    assert cancelled == [True]
+
+
 @pytest.mark.parametrize(
     ("setup", "reason"),
     [
         ({"code": Codes.PLANNING_FAILED}, "MoveIt reported planning failed"),
-        ({"lies": True}, "reported success, but a joint is 1.00 from its target"),
+        ({"lies": True}, "reported success, but turn is 1.000 from its target"),
+        ({"short": {"lift": 0.006}}, "reported success, but lift is 0.006 from its target"),
+        ({"short": {"turn": 0.02}}, "reported success, but turn is 0.020 from its target"),
     ],
 )
 async def test_a_failed_move_ends_the_skill(bench, setup, reason):
@@ -311,6 +368,9 @@ async def test_a_failed_move_ends_the_skill(bench, setup, reason):
     job = await finish(fleet, "pick", "tray_a")
     assert job.status == "failed" and reason in job.message and not fleet.quarantine
     assert rig.log == [A_ABOVE]
+    # It holds only the station that it is measured to be at, so others can use the rest.
+    held = {"tray_a"} if "short" in setup else {"home_1"}
+    assert fleet.robots["arm_1"].occupied_zones == held
 
 
 async def test_a_refused_goal_fails(bench):
@@ -321,10 +381,25 @@ async def test_a_refused_goal_fails(bench):
     assert job.status == "failed" and "refused" in job.message
 
 
-async def test_an_arm_left_inside_a_station_backs_out_first(bench):
-    rig, fleet = await bench(Rig(joints=dict(A_IN)))
+async def test_a_gripper_that_jams_shut_is_not_open(bench):
+    rig, fleet = await bench()
+    await online(fleet)
+    rig.jammed = True
+    job = await finish(fleet, "place", "tray_a")
+    assert job.status == "failed" and "Opening the gripper failed" in job.message
+    await finish(fleet, "move_to", "home_1")
+    rig.log.clear()
+    # Closed fingers would hit the part, so the arm does not reach in.
+    assert (await finish(fleet, "pick", "tray_b")).status == "failed"
+    assert rig.log == [B_ABOVE, 0.04]
+
+
+@pytest.mark.parametrize(("lift", "zones"), [(0.1, {"tray_a"}), (0.2, {*ARM["stations"]})])
+async def test_an_arm_left_inside_a_station_backs_out_first(bench, lift, zones):
+    """Also when it was stopped half way in, and rharness has restarted since."""
+    rig, fleet = await bench(Rig(joints={"lift": lift, "turn": 1}))
     robot = await online(fleet)
-    assert robot.occupied_zones == {"tray_a"}
+    assert robot.occupied_zones == zones
     assert (await finish(fleet, "move_to", "home_1")).status == "succeeded"
     assert rig.log == [A_ABOVE, {"lift": 0, "turn": 0}]
     assert robot.occupied_zones == {"home_1"}
@@ -336,6 +411,11 @@ async def test_an_arm_in_an_unknown_place_holds_every_station(bench):
     assert robot.occupied_zones == {"home_1", "tray_a", "tray_b"}
     await finish(fleet, "move_to", "home_1")
     assert robot.occupied_zones == {"home_1"}
+    await finish(fleet, "move_to", "tray_a")
+    # Slowly from an unknown place, then at the normal speed.
+    speeds = [goal.request.max_velocity_scaling_factor for goal in rig.arm.mover.goals]
+    assert speeds == [0.1, 0.5]
+    await finish(fleet, "move_to", "home_1")
     # Somebody moves the arm by hand.
     rig.joints["turn"] = 0.5
     await asyncio.sleep(0.1)
@@ -367,6 +447,43 @@ async def test_the_console_says_what_a_missing_arm_waits_for(bench):
     )
     assert not result.success and "not ready" in result.summary
     assert fleet.robots["arm_1"].last_seen == seen
+
+
+async def test_another_device_without_a_position_does_not_hide_the_arm(bench):
+    rig = Rig(joints={"lift": 0.0, "turn": 0.0, "wheel": math.nan})
+    _, fleet = await bench(rig)
+    assert (await online(fleet)).joints.keys() == {"lift", "turn", "belt"}
+    rig.joints["turn"] = math.nan
+    rig.arm.heard -= moveit.JOINTS_MAX_AGE_S
+    await asyncio.sleep(0.05)
+    assert "no fresh joint positions" in fleet.events[-1]["message"]
+
+
+@pytest.mark.parametrize("seen", [True, False])
+async def test_the_planners_are_checked_again_after_moveit_restarts(bench, seen):
+    rig, fleet = await bench()
+    await online(fleet)
+    rig.arm.mover.ready = not seen
+    await asyncio.sleep(0.05)
+    rig.parameters["pilz.response_adapters"] = []
+    rig.arm.mover.ready = True
+    if seen:
+        await asyncio.sleep(0.05)
+        assert "does not check its paths" in fleet.events[-1]["message"]
+    # A quick restart can go unnoticed until the next task.
+    job = await finish(fleet, "pick", "tray_a")
+    assert job.status == "failed" and "does not check its paths" in job.message
+    assert not rig.log
+
+
+async def test_an_arm_whose_name_is_taken_says_so(bench):
+    fleet = Fleet([Rig(), Rig()], grace_s=1)
+    await fleet.start()
+    try:
+        await asyncio.sleep(0.1)
+        assert any("already owned by another backend" in e["message"] for e in fleet.events)
+    finally:
+        await fleet.close()
 
 
 @pytest.mark.parametrize(
@@ -428,6 +545,8 @@ def test_settings_are_checked_before_ros_starts():
     one = ArmSettings.model_validate(ARM)
     with pytest.raises(ValueError, match="own namespace"):
         MoveItBackend([one, one.model_copy(update={"id": "arm_2"})])
+    with pytest.raises(ValueError, match="own gripper action"):
+        MoveItBackend([one, one.model_copy(update={"id": "arm_2", "namespace": "/right"})])
     without = ArmSettings.model_validate({**ARM, "gripper": None}).manifest()
     assert [s.name for s in without.skills] == ["move_to"]
 

@@ -35,11 +35,17 @@ JOINTS_MAX_AGE_S = 1.0
 # must also fit in here.
 STOP_S = 3.5
 MAX_PLANNING_S = 2.5
+READ_S = 2.0
 # An arm is still when no joint moves this far (rad or m) between readings this far apart.
 STILL, STILL_S = 0.002, 0.2
-ARRIVED = 0.05
+# How close every joint must be (rad or m) to have arrived, and how close to recognise a station
+# or the path between a station and its approach.
+ARRIVED, ARRIVED_SLIDING = 0.01, 0.005
+AT_STATION, ON_APPROACH = 0.05, 0.1
 GOAL_TOLERANCE = 0.001
 ALREADY_THERE = 0.005
+# An open gripper is this close to its open position, as a fraction of its stroke.
+OPENED = 0.1
 VALIDATOR = "default_planning_response_adapters/ValidateSolution"
 
 _log = logging.getLogger(__name__)
@@ -216,6 +222,7 @@ class _Step:
     station: str
     target: Joints | None = None
     close: bool = False  # Between an approach and its station.
+    lost: bool = False  # Starts from an unknown place.
     inside: bool = False  # Ends inside the station.
     grip: float | None = None
 
@@ -233,23 +240,60 @@ class _Arm:
     types: dict[str, str] = field(default_factory=dict)
     joints: Joints = field(default_factory=dict)
     heard: float = -math.inf
+    checked: bool = False  # The MoveIt that runs now has the settings read below.
     waiting: str | None = None
     busy: bool = False
     # Stations the arm may be in, the one it reaches into, and where it was last left.
     zones: set[str] = field(default_factory=set)
     inside: str | None = None
+    lost: bool = False
     parked: Joints | None = None
 
     def position(self) -> Joints:
         return {j: self.joints[j] for j in self.types}
 
-    def away(self, other: Joints) -> float:
-        """The largest joint difference. Only a continuous joint may be whole turns away."""
-        gaps = {j: self.joints[j] - other[j] for j in self.types}
-        return max(
-            abs(math.remainder(gap, math.tau) if self.types[j] == "continuous" else gap)
+    def gaps(self, start: Joints, end: Joints) -> Joints:
+        """From one position to another. Only a continuous joint may be whole turns away."""
+        gaps = {j: end[j] - start[j] for j in self.types}
+        return {
+            j: math.remainder(gap, math.tau) if self.types[j] == "continuous" else gap
             for j, gap in gaps.items()
-        )
+        }
+
+    def away(self, other: Joints) -> float:
+        """The largest joint difference."""
+        return max(map(abs, self.gaps(other, self.joints).values()))
+
+    def missed(self, target: Joints) -> str | None:
+        """The joint that is furthest from a target, if the arm has not arrived there."""
+        over = {
+            j: abs(gap)
+            for j, gap in self.gaps(target, self.joints).items()
+            if abs(gap) > (ARRIVED_SLIDING if self.types[j] == "prismatic" else ARRIVED)
+        }
+        worst = max(over, key=over.get, default=None)
+        return worst and f"{worst} is {over[worst]:.3f} from its target"
+
+    def station(self) -> str | None:
+        """The station that the arm is at, or at the approach of."""
+        for name, positions in self.stations.items():
+            if any(p is not None and self.away(p) <= AT_STATION for p in positions):
+                return name
+        return None
+
+    def reaching(self) -> str | None:
+        """The station that the arm reaches into, also when it stopped half way."""
+        near: dict[str, float] = {}
+        for name, (at, approach) in self.stations.items():
+            if approach is None or self.away(approach) <= AT_STATION < self.away(at):
+                continue
+            path, here = self.gaps(approach, at), self.gaps(approach, self.joints)
+            length = sum(step * step for step in path.values())
+            part = sum(here[j] * path[j] for j in path) / length if length else 0
+            part = min(1, max(0, part))
+            near[name] = self.away({j: approach[j] + part * path[j] for j in path})
+        nearest = min(near, key=near.get, default=None)
+        return nearest if nearest and near[nearest] <= ON_APPROACH else None
 
 
 class MoveItBackend:
@@ -261,6 +305,11 @@ class MoveItBackend:
             if len(set(values)) != len(values):
                 # One move_group runs one goal at a time, so two arms cannot share it.
                 raise ValueError(f"every arm needs its own {what}")
+        grippers = [a.gripper.action for a in arms if a.gripper]
+        if len(set(grippers)) != len(grippers):
+            raise ValueError(
+                "every arm needs its own gripper action. The namespace does not change it"
+            )
         if not arms:
             raise ValueError("provide at least one arm")
         self._arms = {a.id: _Arm(a, a.manifest()) for a in arms}
@@ -379,52 +428,76 @@ class MoveItBackend:
         arm.urdf = message.data
 
     def _on_joints(self, arm: _Arm, message) -> None:
-        if len(message.name) != len(message.position) or not all(
-            map(math.isfinite, message.position)
-        ):
+        if len(message.name) != len(message.position):
             return
-        arm.joints.update(zip(message.name, message.position, strict=True))
-        # Other devices, such as a gripper, may publish on the same topic.
-        if arm.types and arm.types.keys() <= set(message.name):
+        # Other devices, such as a gripper, may publish on the same topic, and ROS 2 control
+        # reports a joint without a position sensor as NaN.
+        positions = {
+            joint: position
+            for joint, position in zip(message.name, message.position, strict=True)
+            if math.isfinite(position)
+        }
+        arm.joints.update(positions)
+        if arm.types and arm.types.keys() <= positions.keys():
             arm.heard = asyncio.get_running_loop().time()
 
     async def _tend(self, arm: _Arm) -> None:
         """Keep a working arm online, and say what a missing one is waiting for."""
         while True:
             waiting = await self._waiting_for(arm)
+            if not waiting:
+                try:
+                    self._fleet.register(arm.manifest)
+                    self._report(arm)
+                except Exception as error:  # Such as a name that another backend already uses.
+                    waiting = str(error)
             if waiting != arm.waiting:
                 arm.waiting = waiting
                 if waiting:
                     _log.warning("%s is not ready: %s", arm.settings.id, waiting)
                     self._fleet.emit("robot", f"{arm.settings.id} not ready · {waiting}")
-            if not waiting:
-                self._fleet.register(arm.manifest)
-                self._report(arm)
             await asyncio.sleep(HEARTBEAT_S)
 
-    async def _waiting_for(self, arm: _Arm) -> str | None:
+    async def _waiting_for(self, arm: _Arm, *, again: bool = False) -> str | None:
+        """What the arm lacks. ``again`` reads MoveIt's settings even if nothing seems to change."""
         ns = arm.settings.namespace
         if not arm.mover.server_is_ready():
+            arm.checked = False  # It may come back with other settings.
             return f"no MoveIt at {ns}/move_action"
-        if arm.stations is None:
-            if not arm.urdf:
-                return f"no robot description on {ns}/robot_description"
-            try:
+        if again or not arm.checked:
+            if arm.busy:
+                return "MoveIt restarted during a task"
+            if problem := await self._read(arm):
+                arm.checked = False
+                return problem
+        if asyncio.get_running_loop().time() - arm.heard > JOINTS_MAX_AGE_S:
+            return f"no fresh joint positions on {ns}/joint_states"
+        if arm.gripper is not None and not arm.gripper.server_is_ready():
+            return f"no gripper at {arm.settings.gripper.action}"
+        return None
+
+    async def _read(self, arm: _Arm) -> str | None:
+        """Read the joints, named states and planners from MoveIt. Return what is wrong with them."""
+        ns = arm.settings.namespace
+        if not arm.urdf:
+            return f"no robot description on {ns}/robot_description"
+        try:
+            async with asyncio.timeout(READ_S):
                 srdf = await self._parameter(arm, "robot_description_semantic")
                 if not srdf:
                     return f"{ns}/move_group has no robot_description_semantic parameter"
                 types, states = read_group(arm.urdf, srdf, arm.settings.group)
                 stations = resolve(arm.settings, types, states)
                 await self._check_planners(arm)
-                arm.types, arm.stations = types, stations
-            except TimeoutError:
-                return f"no answer from {ns}/move_group"
-            except Exception as error:  # A robot description can be wrong in many ways.
-                return str(error) if type(error) is ValueError else f"bad description: {error!r}"
-        if asyncio.get_running_loop().time() - arm.heard > JOINTS_MAX_AGE_S:
-            return f"no fresh joint positions on {ns}/joint_states"
-        if arm.gripper is not None and not arm.gripper.server_is_ready():
-            return f"no gripper at {arm.settings.gripper.action}"
+        except TimeoutError:
+            return f"no answer from {ns}/move_group"
+        except Exception as error:  # A robot description can be wrong in many ways.
+            return str(error) if type(error) is ValueError else f"bad description: {error!r}"
+        if types != arm.types:
+            arm.heard = -math.inf
+        if stations != arm.stations:
+            arm.parked = None
+        arm.types, arm.stations, arm.checked = types, stations, True
         return None
 
     async def _check_planners(self, arm: _Arm) -> None:
@@ -453,15 +526,14 @@ class MoveItBackend:
     async def _parameter(self, arm: _Arm, name: str) -> str | list[str] | None:
         """One text parameter of move_group, or None if it has no such parameter."""
         request = self._ros.GetParameters.Request(names=[name])
-        async with asyncio.timeout(2):
-            response = await _as_async_future(arm.parameters.call_async(request))
+        response = await _as_async_future(arm.parameters.call_async(request))
         if not response.values:
             return None
         value = response.values[0]
         return value.string_value or list(value.string_array_value) or None
 
     def _report(self, arm: _Arm) -> None:
-        if not arm.busy and (arm.parked is None or arm.away(arm.parked) > ARRIVED):
+        if not arm.busy and (arm.parked is None or arm.away(arm.parked) > AT_STATION):
             self._locate(arm)  # Just connected, or moved by somebody else.
         self._fleet.observe(
             arm.settings.id, joints=dict(arm.joints), occupied_zones=sorted(arm.zones)
@@ -469,15 +541,14 @@ class MoveItBackend:
 
     def _locate(self, arm: _Arm) -> None:
         """Find the arm among its stations. Away from all of them, it may be in any."""
-        arm.parked = arm.position()
-        arm.inside, arm.zones = None, set(arm.stations)
-        for name, (at, approach) in arm.stations.items():
-            if arm.away(at) <= ARRIVED:
-                arm.inside, arm.zones = name if approach else None, {name}
-                return
-            if approach and arm.away(approach) <= ARRIVED:
-                arm.zones = {name}
-                return
+        arm.parked, arm.inside = arm.position(), arm.reaching()
+        arm.zones, arm.lost = set(arm.stations), arm.inside is None
+        self._settle(arm)
+
+    def _settle(self, arm: _Arm) -> None:
+        """An arm that stands still at a station holds only that one."""
+        if name := arm.station():
+            arm.zones, arm.lost = {name, arm.inside or name}, False
 
     def _steps(self, arm: _Arm, skill: str, station: str) -> list[_Step]:
         at, approach = arm.stations[station]
@@ -485,7 +556,7 @@ class MoveItBackend:
         if arm.inside:
             out = arm.stations[arm.inside][1]
             steps.append(_Step(f"Backing out of {arm.inside}", arm.inside, out, close=True))
-        steps.append(_Step(f"Moving to {station}", station, approach or at))
+        steps.append(_Step(f"Moving to {station}", station, approach or at, lost=arm.lost))
         if skill == "move_to":
             return steps
         reach = _Step(f"Reaching into {station}", station, at, close=True, inside=True)
@@ -508,8 +579,10 @@ class MoveItBackend:
     ) -> Result:
         """Run one skill. The harness sets ``cancel`` at the deadline too."""
         arm, station = self._arms[robot], params["station"]
-        if arm.waiting or arm.stations is None:
-            return Result(success=False, summary=f"{robot} is not ready: {arm.waiting}")
+        # MoveIt can restart between two looks at it, so check the planners before every task.
+        if problem := arm.waiting or await self._waiting_for(arm, again=True):
+            return Result(success=False, summary=f"{robot} is not ready: {problem}")
+        self._report(arm)
         data: dict = {}
         arm.busy = True
         arm.zones.add(station)
@@ -525,9 +598,13 @@ class MoveItBackend:
                 else:
                     problem = await self._move(arm, step, cancel)
                 if problem:
+                    self._settle(arm)
                     summary = f"{step.doing} failed: {problem}. The arm is standing still"
                     return Result(success=False, summary=summary, data=data)
+                # After backing out of another station, the arm still has to go to this one.
+                arm.zones, arm.lost = {step.station, station}, False
         except _Stopped:
+            self._settle(arm)
             return Result(success=False, summary="Stopped on request", data=data)
         finally:
             arm.busy = False
@@ -548,9 +625,8 @@ class MoveItBackend:
             code = response.result.error_code
             if code.val != self._ros.MoveItErrorCodes.SUCCESS:
                 return self._explain(code)
-            if (off := arm.away(step.target)) > ARRIVED:
-                return f"MoveIt reported success, but a joint is {off:.2f} from its target"
-        arm.zones = {step.station}
+            if missed := arm.missed(step.target):
+                return f"MoveIt reported success, but {missed}"
         arm.inside = step.station if step.inside else None
         return None
 
@@ -558,6 +634,8 @@ class MoveItBackend:
         ros, settings = self._ros, arm.settings
         planner = settings.approach_planner if step.close else settings.planner
         speed = settings.approach_speed if step.close else settings.speed
+        if step.lost:
+            speed = min(settings.speed, settings.approach_speed)
         pipeline, _, planner = planner.partition("/")
         constraints = [
             ros.JointConstraint(
@@ -610,12 +688,15 @@ class MoveItBackend:
             "stalled": bool(result.stalled),
             "reached_goal": bool(result.reached_goal),
         }
-        # Some controllers abort when the fingers meet an object, which is how a pick should end.
-        if response.status != self._ros.GoalStatus.STATUS_SUCCEEDED and not (
-            result.stalled and position == settings.closed
-        ):
-            return "the gripper did not reach its position"
-        return None
+        done = response.status == self._ros.GoalStatus.STATUS_SUCCEEDED
+        if position == settings.closed:
+            # Some controllers abort when the fingers meet an object, as a pick should end.
+            done = done or result.stalled
+        else:
+            # Others report success when the fingers jam, but then the gripper has not opened.
+            gap, stroke = abs(result.position - position), abs(position - settings.closed)
+            done = done and (result.reached_goal or gap <= OPENED * stroke)
+        return None if done else "the gripper did not reach its position"
 
     async def _call(self, arm: _Arm, client, goal, cancel: asyncio.Event):
         """Run one ROS action to its end, or stop it. Never return while it may still run.
@@ -638,11 +719,10 @@ class MoveItBackend:
             if finished.done():
                 return finished.result()
             deadline = asyncio.get_running_loop().time() + STOP_S
+            # This also stops a goal that is accepted only after the deadline.
+            accepted.add_done_callback(_cancel_goal)
             async with asyncio.timeout_at(deadline):
-                handle = await asyncio.shield(accepted)
-                if handle.accepted:
-                    handle.cancel_goal_async()
-                    await asyncio.shield(finished)
+                await asyncio.shield(finished)
             await self._confirm_still(arm, deadline)
         except StopUnconfirmed:
             raise
@@ -665,6 +745,11 @@ class MoveItBackend:
                 since, before = arm.heard, arm.position()
             await asyncio.sleep(0.02)
         raise StopUnconfirmed(f"The joint readings do not show that {arm.settings.id} stopped")
+
+
+def _cancel_goal(accepted: asyncio.Future) -> None:
+    if not accepted.cancelled() and not accepted.exception() and accepted.result().accepted:
+        accepted.result().cancel_goal_async()
 
 
 def _summary(skill: str, station: str, data: dict) -> str:

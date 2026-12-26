@@ -25,7 +25,10 @@ EXAMPLE = json.loads((EXAMPLES / "panda_arm.json").read_text())
 @pytest.fixture(scope="module", autouse=True)
 def panda(tmp_path_factory):
     log = tmp_path_factory.mktemp("panda") / "launch.log"
-    with log.open("w") as output:
+    with pytest.MonkeyPatch.context() as env, log.open("w") as output:
+        # Never reach a real arm: stay on this computer, in a domain of our own.
+        env.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+        env.setenv("ROS_DOMAIN_ID", "82")
         process = subprocess.Popen(
             ["ros2", "launch", str(EXAMPLES / "panda.launch.py")],
             stdout=output,
@@ -38,7 +41,7 @@ def panda(tmp_path_factory):
                 break
             time.sleep(0.1)
         time.sleep(1)
-        yield
+        yield process
         os.killpg(process.pid, signal.SIGINT)
         try:
             process.wait(timeout=15)
@@ -211,14 +214,16 @@ async def test_a_station_without_every_joint_never_comes_online(connect):
     assert not fleet.robots
 
 
-async def test_a_stop_without_moveit_locks_the_arm(connect):
+async def test_a_stop_without_moveit_locks_the_arm(connect, panda):
     """Keep this last: it kills move_group in the middle of a move, which the controller finishes."""
     fleet = await connect()
     await ready(fleet)
     run = fleet.dispatch(plan(("move_to", "tray_b")))
     await eventually(lambda: run.jobs["step_0"].status == "running")
     await asyncio.sleep(1.5)
-    await asyncio.to_thread(subprocess.run, ["pkill", "-KILL", "-x", "move_group"], check=True)
+    # Only the one that this file launched. Another arm may run on this computer.
+    ours = ["pkill", "-KILL", "--session", str(panda.pid), "-x", "move_group"]
+    await asyncio.to_thread(subprocess.run, ours, check=True)
     fleet.cancel(run.id)
     await eventually(lambda: run.status != "running")
     assert "arm_1" in fleet.quarantine, said(run)
