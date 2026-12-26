@@ -1,6 +1,6 @@
 # ROS 2 Jazzy
 
-The harness finds any robot that publishes a valid manifest on the same `ROS_DOMAIN_ID`. Your robots do not need to import `rharness`.
+The harness finds any robot that publishes a valid manifest on the same `ROS_DOMAIN_ID`. Your robots do not need to import `rharness`. For an arm that runs MoveIt 2, use the [ready-made connector](moveit.md) instead.
 
 ## Try it
 

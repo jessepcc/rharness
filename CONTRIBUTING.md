@@ -11,6 +11,7 @@ Set up with the [quick start](README.md#quick-start), and run `make check` befor
 | What operators can call | `rharness/api.py`, and `web/` for the console |
 | Simulated plant, robots and incidents | `rharness/sim/` |
 | ROS 2 | `rharness/ros.py` and `ros2/` |
+| Arms that run MoveIt 2 | `rharness/moveit.py` |
 | Scripted planner and agent trials | `benchmarks/` |
 
 Two rules shape the design. The agent plans, so nothing in `rharness/` may choose a goal, a route between robots or a next step. And an outcome is measured, so a robot's own report never counts as proof.

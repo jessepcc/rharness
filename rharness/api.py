@@ -17,6 +17,8 @@ from .fleet import Fleet
 from .mcp_server import create_mcp
 from .sensors import MAX_JPEG_BYTES
 
+FROM_CONSOLE = "Cancelled by a person at the console"
+
 
 class ReadingIn(Contract):
     value: float
@@ -168,13 +170,18 @@ def create_app(fleet: Fleet, web_root: Path | None = None) -> FastAPI:
         fleet.clear_quarantine(robot)
         return {"robot": robot, "quarantine": fleet.quarantine}
 
+    @app.post("/api/robots/{robot}/zones/release")
+    async def release_zones(robot: str):
+        fleet.release_zones(robot)
+        return {"robot": robot}
+
     @app.post("/api/runs/{run_id}/tasks/{task_id}/cancel")
     async def cancel_task(run_id: str, task_id: str):
-        return fleet.cancel(run_id, task_id).view()
+        return fleet.cancel(run_id, task_id, reason=FROM_CONSOLE).view()
 
     @app.post("/api/runs/{run_id}/cancel")
     async def cancel_run(run_id: str):
-        return fleet.cancel(run_id).view()
+        return fleet.cancel(run_id, reason=FROM_CONSOLE).view()
 
     if install_routes := getattr(fleet.backend, "install_routes", None):
         install_routes(app, fleet, controls)

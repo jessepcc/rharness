@@ -21,7 +21,7 @@ The [skill](../skills/rharness/SKILL.md) teaches the workflow. Claude Code and c
 | `read_sensor`, `get_snapshot` | One sensor's history, or an image |
 | `validate_plan` | Check a task graph without running it |
 | `dispatch_plan`, `dispatch_skill` | Start work |
-| `wait_for_event` | Sleep until a result, alarm or fault, then get the new picture |
+| `wait_for_event` | Sleep until a result, alarm or fault, then get what changed: tasks, closed zones, sensors in alarm, and entity values such as valve positions |
 | `get_task_result` | What a robot measured, its checks and its photo |
 | `cancel` | Stop a task or a run |
 

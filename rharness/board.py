@@ -33,6 +33,14 @@ class Robot:
         }
 
 
+def _values(entity: Entity) -> dict[tuple[str, ...], object]:
+    """An entity's values by path, with each attribute on its own."""
+    fields = entity.model_dump(exclude={"id", "attributes"})
+    return {(name,): value for name, value in fields.items()} | {
+        ("attributes", name): value for name, value in entity.attributes.items()
+    }
+
+
 class Board:
     def __init__(self) -> None:
         self.robots: dict[str, Robot] = {}
@@ -46,6 +54,10 @@ class Board:
         self.cursor = 0
         self.tool_calls = 0
         self._entity_groups: dict[str, dict[str, Entity]] = {}
+        # Which values of each entity have ever changed. Names, not old values: a valve that
+        # was closed and opened again must still be reported, or an agent keeps the wrong state.
+        self._entity_changes: dict[str, set[tuple[str, ...]]] = {}
+        self._entities_read = False  # An agent has asked for the world.
         self._updates = asyncio.Event()
         self._wakes = asyncio.Event()
 
@@ -115,9 +127,42 @@ class Board:
 
     def set_entities(self, entities: Iterable[Entity], *, namespace: str = "default") -> None:
         group = {e.id: e for e in (Entity.model_validate(e.model_dump()) for e in entities)}
-        if self._entity_groups.get(namespace) != group:
+        before = self._entity_groups.get(namespace)
+        if before != group:
+            if before:
+                self._note_changes(before, group)
             self._entity_groups[namespace] = group
             self.changed(world=True)
+            if group and not before and self._entities_read:
+                # Too many to repeat in every update, and the agent's picture lacks them.
+                self.emit(
+                    "scene",
+                    f"New entities, call get_world_state · {', '.join(group)}",
+                    wake=True,
+                )
+
+    def _note_changes(self, before: dict[str, Entity], after: dict[str, Entity]) -> None:
+        for key in before.keys() | after.keys():
+            old = _values(before[key]) if key in before else {}
+            new = _values(after[key]) if key in after else {}
+            paths = {p for p in old.keys() | new.keys() if old.get(p, ...) != new.get(p, ...)}
+            if paths:
+                self._entity_changes.setdefault(key, set()).update(paths)
+
+    def entity_changes(self) -> list[dict]:
+        """Current values of whatever has changed since the entities were first listed."""
+        entities = self.entities
+        changes: list[dict] = []
+        for key, paths in sorted(self._entity_changes.items()):
+            if key not in entities:
+                changes.append({"id": key, "removed": True})
+                continue
+            values, change = _values(entities[key]), {"id": key}
+            for path in sorted(paths):
+                target = change.setdefault("attributes", {}) if len(path) == 2 else change
+                target[path[-1]] = values.get(path)
+            changes.append(change)
+        return changes
 
     def observe(
         self,

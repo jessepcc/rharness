@@ -77,3 +77,30 @@ jobs:
           cases = ElementTree.parse("ros-results.xml").findall(".//testcase")
           assert len(cases) == 2 and all(c.find("skipped") is None for c in cases)
           PY
+  moveit:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MoveIt and a simulated Panda
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3-venv ros-jazzy-moveit-ros-move-group \
+            ros-jazzy-moveit-planners ros-jazzy-moveit-simple-controller-manager \
+            ros-jazzy-moveit-configs-utils ros-jazzy-moveit-resources-panda-moveit-config \
+            ros-jazzy-ros2-control ros-jazzy-ros2-controllers
+      - name: Move a simulated arm with the real MoveIt
+        env:
+          ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 -m venv --system-site-packages .venv
+          source .venv/bin/activate
+          python -m pip install -e '.[test]'
+          python -c 'import rclpy, moveit_configs_utils; from moveit_msgs.action import MoveGroup'
+          python -m pytest -p pytest_asyncio.plugin -q tests/test_moveit_e2e.py

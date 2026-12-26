@@ -25,7 +25,7 @@ from .contracts import (
     Task,
     TaskRef,
 )
-from .sensors import SensorStore
+from .sensors import Reading, SensorStore
 from .site import REOPEN, Interlock, Site
 
 ACTIVE = {"running", "cancelling"}
@@ -209,6 +209,17 @@ class CompositeBackend:
         return await self.owner(robot).execute(robot, skill, params, timeout_s, feedback, cancel)
 
 
+def _brief_reading(reading: Reading) -> float | str | None:
+    """A sensor's value, or in words why there is none to trust."""
+    if reading.source.kind == "camera":
+        return f"camera, {reading.status}"
+    if reading.status == "fresh":
+        return reading.value
+    if reading.status == "stale":
+        return f"stale, last {reading.value} {reading.age_s:.0f} s ago"
+    return "no reading"
+
+
 @dataclass
 class Job:
     spec: Task
@@ -271,10 +282,16 @@ class Run:
             "tasks": [j.view() for j in self.jobs.values()],
         }
 
-    def brief(self) -> dict:
-        """The agent's view: what each task is doing and why, without echoing the plan."""
+    def brief(self, *, since: int = 0) -> dict:
+        """The agent's view: what each task is doing and why, without echoing the plan.
+
+        A task that had already succeeded at cursor ``since`` shows only its status.
+        """
         tasks = {}
         for key, job in self.jobs.items():
+            if job.status == "succeeded" and job.finished_seq <= since:
+                tasks[key] = {"status": job.status}
+                continue
             tasks[key] = {"robot": job.spec.robot, "status": job.status, "message": job.message}
             if job.status == "running":
                 tasks[key]["progress"] = round(job.progress, 2)
@@ -320,15 +337,18 @@ class Fleet(Board):
         self._monitor = asyncio.create_task(self._supervise())
 
     def begin_shutdown(self) -> None:
-        """Stop admission and wake long-lived clients before the server drains."""
+        """Stop every robot and wake long-lived clients before the server drains.
+
+        The server waits for open requests first, and an agent may hold one until its task ends.
+        """
         if not self.closing:
             self.closing = True
             self.emit("server", "Server shutting down", wake=True)
+            for run in self.runs.values():
+                self.cancel(run.id, reason="Cancelled by the server shutting down")
 
     async def close(self) -> None:
         self.begin_shutdown()
-        for run in self.runs.values():
-            self.cancel(run.id)
         workers = [j.worker for j in self._jobs() if j.worker and not j.worker.done()]
         if workers:
             await asyncio.wait(workers, timeout=self.grace_s + 0.2)
@@ -408,7 +428,11 @@ class Fleet(Board):
         return jpeg if jpeg is not None else self.snapshot(robot, camera)
 
     def zone_holders(self) -> dict[str, set[str]]:
-        """All robots holding each zone: quarantine, active tasks, teleop, or persistent occupancy."""
+        """All robots holding each zone: quarantine, active tasks, teleop, or persistent occupancy.
+
+        A robot that goes offline does not leave its zones, so it holds them until it reports
+        again or a person releases them.
+        """
         holders: dict[str, set[str]] = {}
         for robot, zones in self.quarantine.items():
             for zone in zones:
@@ -422,9 +446,8 @@ class Fleet(Board):
                 for skill in r.manifest.skills:
                     for zone in skill.possible_zones():
                         holders.setdefault(zone, set()).add(robot)
-            if r.online:
-                for zone in r.occupied_zones:
-                    holders.setdefault(zone, set()).add(robot)
+            for zone in r.occupied_zones:
+                holders.setdefault(zone, set()).add(robot)
         return holders
 
     def resources(self) -> tuple[set[str], dict[str, str]]:
@@ -446,9 +469,8 @@ class Fleet(Board):
                     for zone in skill.possible_zones():
                         locks.setdefault(zone, robot)
         for robot, r in self.robots.items():
-            if r.online:
-                for zone in r.occupied_zones:
-                    locks.setdefault(zone, robot)
+            for zone in r.occupied_zones:
+                locks.setdefault(zone, robot)
         return busy, locks
 
     def register(self, manifest: Manifest) -> None:
@@ -597,6 +619,17 @@ class Fleet(Board):
         self.emit("safety", f"{robot} quarantine cleared · {reason}", wake=True)
         self._schedule()
 
+    def release_zones(self, robot: str) -> None:
+        """Operator-only release after confirming that an offline robot has left its zones."""
+        entry = self.robots.get(robot)
+        if entry is None or entry.online or not entry.occupied_zones:
+            raise ValueError(f"{robot} is not an offline robot that holds zones")
+        if robot in self.quarantine or robot in self._working():
+            raise ValueError(f"{robot} is quarantined or still has an active task")
+        zones, entry.occupied_zones = sorted(entry.occupied_zones), frozenset()
+        self.emit("safety", f"{robot} offline · {', '.join(zones)} released by a person", wake=True)
+        self._schedule()
+
     def _schedule(self) -> None:
         """No await inside admission. One event loop owns all reservations."""
         if self.closing:
@@ -664,7 +697,8 @@ class Fleet(Board):
             message = f"Waiting for {robot}"
         else:
             others = {h for z in job.zones for h in holders.get(z, ()) if h != robot}
-            message = f"Waiting for {', '.join(sorted(others))} to clear {', '.join(job.zones)}"
+            names = [h if self.robots[h].online else f"{h} (offline)" for h in sorted(others)]
+            message = f"Waiting for {', '.join(names)} to clear {', '.join(job.zones)}"
         job.message = message
 
     def _finish(self, job: Job, status: str, message: str) -> None:
@@ -677,7 +711,9 @@ class Fleet(Board):
     def _isolate(self, job: Job, reason: str) -> None:
         if job.status not in ACTIVE:
             return
-        self.quarantine[job.spec.robot] = job.zones
+        # The robot may still stand in the zone that it was leaving.
+        occupied = self.robots[job.spec.robot].occupied_zones
+        self.quarantine[job.spec.robot] = tuple(sorted({*job.zones, *occupied}))
         self.emit("safety", f"{job.spec.robot} quarantined · {reason}", wake=True)
         self._finish(
             job,
@@ -796,13 +832,14 @@ class Fleet(Board):
             job.stop.set()
             self.emit("task", f"{job.spec.id} · stopping · {message}")
 
-    def cancel(self, run_id: str, task_id: str | None = None) -> Run:
+    def cancel(self, run_id: str, task_id: str | None = None, *, reason: str = "Cancelled") -> Run:
+        """Stop one task or a whole run. ``reason`` tells people and agents who asked."""
         run = self.runs.get(run_id)
         if not run or (task_id is not None and task_id not in run.jobs):
             raise ValueError("unknown run or task")
         for job in run.jobs.values():
             if task_id is None or task_id == job.spec.id:
-                self._request_stop(job, "cancelled", "Cancelled by operator")
+                self._request_stop(job, "cancelled", reason)
         self._schedule()
         return run
 
@@ -910,30 +947,45 @@ class Fleet(Board):
             "documents": [d.model_dump() for site in sites for d in site.documents],
         }
 
-    def world(self, *, since: int = 0) -> dict:
-        """The agent's compact, current picture. Units and layout come from describe_site.
-
-        ``since`` leaves out runs that had already finished at that cursor.
-        """
-        working = {
+    def _working(self) -> dict[str, str]:
+        """The task that each busy robot is carrying out."""
+        return {
             job.spec.robot: f"{run.id}/{key}"
             for run in self.runs.values()
             for key, job in run.jobs.items()
             if job.status in ACTIVE
         }
-        sensors: dict[str, object] = {}
-        for reading in self.sensors.readings():
-            key = reading.source.id
-            if reading.source.kind == "camera":
-                sensors[key] = f"camera, {reading.status}"
-            elif reading.status == "fresh":
-                sensors[key] = reading.value
-            elif reading.status == "stale":
-                sensors[key] = f"stale, last {reading.value} {reading.age_s:.0f} s ago"
-            else:
-                sensors[key] = "no reading"
+
+    def _recent_runs(self, *, since: int = 0) -> list[Run]:
+        """Running work, then the last few runs that finished after cursor ``since``."""
         active = [run for run in self.runs.values() if run.status == "running"]
-        finished = [run for run in self._completed_runs()[-3:] if run.finished_seq > since]
+        return active + [run for run in self._completed_runs()[-3:] if run.finished_seq > since]
+
+    def update(self, *, since: int) -> dict:
+        """What an agent needs to react to an event. The layout and readings are in ``world``."""
+        working = self._working()
+        return {
+            "revision": self.world_revision,
+            "robots": {
+                key: {"online": r.online, "task": working.get(key)}
+                for key, r in self.robots.items()
+            },
+            "alarms": {
+                reading.source.id: _brief_reading(reading)
+                for reading in self.sensors.readings()
+                if self._alarms.get(reading.source.id)
+            },
+            "entities": self.entity_changes(),
+            "zone_holders": {z: sorted(h) for z, h in self.zone_holders().items()},
+            "entry_denied": dict(self._denials),
+            "quarantine": self.quarantine,
+            "runs": [run.brief(since=since) for run in self._recent_runs(since=since)],
+        }
+
+    def world(self) -> dict:
+        """The agent's compact, current picture. Units and layout come from describe_site."""
+        self._entities_read = True
+        working = self._working()
         return {
             "goal": self.describe_site()["goal"],
             "revision": self.world_revision,
@@ -948,10 +1000,10 @@ class Fleet(Board):
                 }
                 for key, r in self.robots.items()
             },
-            "sensors": sensors,
+            "sensors": {r.source.id: _brief_reading(r) for r in self.sensors.readings()},
             "entities": [e.model_dump(exclude_defaults=True) for e in self.entities.values()],
             "zone_holders": {z: sorted(h) for z, h in self.zone_holders().items()},
             "entry_denied": dict(self._denials),
             "quarantine": self.quarantine,
-            "runs": [run.brief() for run in (*active, *finished)],
+            "runs": [run.brief() for run in self._recent_runs()],
         }
