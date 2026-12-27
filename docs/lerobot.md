@@ -2,7 +2,7 @@
 
 LeRobot is Hugging Face's software for low-cost arms, such as the SO-101, the Koch and the OpenArm. If LeRobot can already move your arm, you need a settings file here, not a driver. rharness turns the places that you name into skills.
 
-**This connector is experimental.** On one real SO-101, an AI agent with two cameras has used it to carry a wooden brick 7 cm across a table. An earlier try landed a finger on the brick and led to the limit on pushing described [below](#what-is-checked). The arm also stopped when a task was cancelled and on Ctrl+C, and started again while raised. That is a few runs on one arm. The other arms have only been tested in software, with a stand-in.
+**This connector is experimental.** On one real SO-101, watched by a third-person camera, an AI agent has used it to carry a wooden brick 7 cm across a table. See [the test](#on-a-real-arm). The arm also stopped when a task was cancelled and on Ctrl+C, and started again while raised. That is a few runs on one arm. The other arms have only been tested in software, with a stand-in.
 
 **Nothing avoids obstacles.** All joints move at once, straight to their new values, through whatever is in the way: the table, a tray, a person or another robot. Choose stations with clear space between them, and stay close to the power switch.
 
@@ -72,6 +72,45 @@ python -m rharness --arm my_arm.json
 
 Repeat `--arm` for more arms, also for ones that run [MoveIt 2](moveit.md). To join them with other robots, add `--backend lerobot --backend sim`, for example.
 
+## Add a third-person camera
+
+The arm only knows its own joints. It cannot see whether a part is there. A camera that looks at the whole table from outside lets the agent find the part first and check the result afterwards.
+
+1. **Fix the camera in place** so that the arm, every station and all the parts are in view. Focus it before you go on. If it moves later, the positions in step 2 are wrong.
+2. **Describe it in a site file**, such as `my_site.json`. The document tells the agent where your stations are in the picture:
+
+   ```json
+   {
+     "name": "Parts table",
+     "sensors": [
+       { "id": "scene_camera", "label": "Fixed camera above the table", "kind": "camera", "max_age_s": 20 }
+     ],
+     "documents": [
+       {
+         "id": "layout",
+         "title": "Table layout",
+         "text": "In the scene picture (1920 x 1080) the arm's base is at the right edge. tray_a is centred near x 950, y 540, and tray_b near x 1065, y 675. The arm can hide part of a tray. Leave all other parts where they are."
+       }
+     ]
+   }
+   ```
+
+3. **Start rharness with both files:**
+
+   ```sh
+   python -m rharness --arm my_arm.json --site my_site.json
+   ```
+
+4. **Send a new picture every few seconds**, as a JPEG of at most 1 MiB. Any program that can save one from your camera will do:
+
+   ```sh
+   curl -X PUT http://127.0.0.1:8000/api/sensors/scene_camera/frame -H 'content-type: image/jpeg' --data-binary @scene.jpg
+   ```
+
+The agent looks with `read_sensor`. After `max_age_s` without a new picture, the camera counts as stale and the agent gets no picture. Ask the agent to use only pictures taken after the move that they should show.
+
+rharness does not use the camera to steer or stop the arm. Only the agent looks at it.
+
 ## What the agent can do
 
 | Skill | The arm |
@@ -113,5 +152,36 @@ If the settings do not fit the arm, rharness says so and does not start. After t
 | `already owned by another backend` | Another robot has the same `id`. Change one of them |
 
 ## Test
+
+### On a real arm
+
+On 27 December 2026, an AI agent moved a green brick from one marked place on a table to another, 7 cm away, and left the other bricks alone.
+
+| Before | After |
+| --- | --- |
+| ![The SO-101 at home, with a green brick in front of its gripper](media/so101-before.jpg) | ![The SO-101 at home again. The green brick now stands further left, and the other bricks have not moved](media/so101-after.jpg) |
+
+Both pictures come from the third-person camera. The room around the table was blurred for this page. The agent saw the pictures without the blur.
+
+| Part of the test | What was used |
+| --- | --- |
+| Arm | One SO-101 follower, at `speed` 15 and `approach_speed` 8 |
+| Third-person camera | One USB camera fixed above the table, 1920 x 1080, with a new picture about every 5 s |
+| Gripper camera | A small one, 640 x 480, on the board that you can see on the arm |
+| Agent | Claude Code with Claude Sonnet 5.6, and no tools except rharness's |
+| Stations | `home`, and two marked places about 13 and 20 cm in front of the arm |
+
+The run took 69 s, including the time the agent spent thinking:
+
+1. It looked through both cameras, found the brick at one place and saw that the other was free.
+2. It called `pick`. The gripper stopped on something, and the gripper camera showed the brick between the fingers.
+3. It called `place` at the other place, then `move_to` home.
+4. It compared a new third-person picture with the first one, and reported that the brick had moved.
+
+**This was the second try.** In the first, a finger landed on the brick, the gripper missed it, and the arm got held on its way out, so the task failed. The agent looked at new pictures, stopped and asked for help. After that, the stations got more room around the fingers, and rharness got the limit on pushing described [above](#what-is-checked).
+
+**Not tested:** the same task with the third-person camera alone. Without a gripper camera, the agent has to judge the grip from a picture in which the arm can hide the part.
+
+### In software
 
 `tests/test_lerobot.py` needs no arm and no LeRobot. The connector was written for LeRobot 0.6.2, and compared with the source of 0.7.1.
