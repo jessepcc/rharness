@@ -59,4 +59,4 @@ With the environment above:
 python -m pytest -q tests/test_ros_e2e.py
 ```
 
-Without `rclpy`, this test is skipped and `tests/test_ros.py` covers the bridge with stand-in messages. CI runs both.
+Without `rclpy`, this test is skipped and `tests/test_ros.py` covers the bridge with mock messages. CI runs both.

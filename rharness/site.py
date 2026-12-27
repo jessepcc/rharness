@@ -39,6 +39,14 @@ class Interlock(Contract):
     below: float
     exempt: Name | None = None
 
+    def reopen_below(self) -> float:
+        """Threshold a tripped interlock must fall below to reopen."""
+        if self.below > 0:
+            return self.below * REOPEN
+        if self.below < 0:
+            return self.below * (2 - REOPEN)
+        return 0.0
+
 
 class Document(Contract):
     """Site paperwork an agent should read, such as drawings, permits and logs."""

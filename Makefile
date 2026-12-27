@@ -32,7 +32,9 @@ wheel: setup web
 		mkdir -p "$$temp/project/rharness" "$$temp/wheels"; \
 		cp pyproject.toml README.md LICENSE "$$temp/project/"; \
 		cp rharness/*.py "$$temp/project/rharness/"; \
-		cp -R rharness/sim "$$temp/project/rharness/"; \
+		mkdir -p "$$temp/project/rharness/sim"; \
+		cp rharness/sim/*.py "$$temp/project/rharness/sim/"; \
+		cp -R rharness/sim/assets "$$temp/project/rharness/sim/"; \
 		mkdir -p "$$temp/project/rharness/web"; \
 		cp -R web/dist "$$temp/project/rharness/web/"; \
 		$(PY) -m pip wheel --no-deps "$$temp/project" --wheel-dir "$$temp/wheels"; \

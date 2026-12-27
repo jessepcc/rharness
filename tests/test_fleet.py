@@ -510,3 +510,30 @@ async def test_a_cancelled_task_says_who_cancelled_it(fleet):
     assert by_person.jobs["test"].message == "Cancelled by a person at the console"
     assert fleet.events[-1]["message"].endswith("Cancelled by a person at the console")
     await fleet.backend.complete(ARM)
+
+
+async def test_baseline_and_clear_history_reset_entity_changes(fleet):
+    valve_a = Entity(id="VA", kind="valve", label="VA", attributes={"position": "open"})
+    valve_b = Entity(id="VB", kind="valve", label="VB", attributes={"position": "open"})
+    fleet.set_entities([valve_a], namespace="a")
+    fleet.set_entities([valve_b], namespace="b")
+    await create_mcp(fleet).call_tool("get_world_state", {})
+
+    fleet.set_entities(
+        [valve_a.model_copy(update={"attributes": {"position": "closed"}})], namespace="a"
+    )
+    fleet.set_entities(
+        [valve_b.model_copy(update={"attributes": {"position": "closed"}})], namespace="b"
+    )
+    assert {item["id"] for item in fleet.entity_changes()} == {"VA", "VB"}
+
+    cursor = fleet.cursor
+    fleet.set_entities([valve_a], namespace="a", baseline=True)
+    # Only namespace a's diff is cleared, and no late-entity announcement fires.
+    assert [item["id"] for item in fleet.entity_changes()] == ["VB"]
+    assert fleet.entities["VA"].attributes["position"] == "open"
+    assert not (await fleet.wait_for_event(cursor, 0.01))["events"]
+
+    fleet.clear_history()
+    assert fleet.entity_changes() == []
+    assert fleet._entities_read is False
