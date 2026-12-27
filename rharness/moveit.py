@@ -8,7 +8,6 @@ and ``control_msgs``, not the ``rharness_interfaces`` overlay.
 from __future__ import annotations
 
 import asyncio
-import logging
 import math
 import threading
 from collections.abc import Callable
@@ -16,39 +15,27 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, ClassVar, Self
 from xml.etree import ElementTree
 
-from pydantic import Field, model_validator
+from pydantic import Field
 
-from .contracts import Contract, Manifest, Name, Result, Skill, StopUnconfirmed
+from . import stations
+from .contracts import Contract, Name, StopUnconfirmed
 from .ros import _as_async_future
+from .stations import Arm, Joints, StationBackend, StationSettings, Step, Stopped
 
 if TYPE_CHECKING:
     from .fleet import Fleet
 
-Joints = dict[str, float]
-
-HEARTBEAT_S = 0.5
-JOINTS_MAX_AGE_S = 1.0
-# The harness allows 4 s to confirm a stop. MoveIt cannot cancel while it plans, so planning
-# must also fit in here.
-STOP_S = 3.5
+# MoveIt cannot cancel while it plans, so planning must fit in the time to confirm a stop.
 MAX_PLANNING_S = 2.5
 READ_S = 2.0
-# An arm is still when no joint moves this far (rad or m) between readings this far apart.
-STILL, STILL_S = 0.002, 0.2
-# How close every joint must be (rad or m) to have arrived, and how close to recognise a station
-# or the path between a station and its approach.
+# How close every joint must be (rad or m) to have arrived.
 ARRIVED, ARRIVED_SLIDING = 0.01, 0.005
-AT_STATION, ON_APPROACH = 0.05, 0.1
 GOAL_TOLERANCE = 0.001
 ALREADY_THERE = 0.005
-# An open gripper is this close to its open position, as a fraction of its stroke.
-OPENED = 0.1
 VALIDATOR = "default_planning_response_adapters/ValidateSolution"
-
-_log = logging.getLogger(__name__)
 
 
 class Gripper(Contract):
@@ -71,9 +58,10 @@ class Station(Contract):
     approach: str | Joints | None = None
 
 
-class ArmSettings(Contract):
-    id: Name
-    hardware: str = Field(min_length=1, max_length=128)
+class ArmSettings(StationSettings):
+    policy: ClassVar[str] = "MoveIt 2"
+    travel: ClassVar[str] = "MoveIt plans a path clear of the obstacles it knows about."
+
     group: str = Field(min_length=1)
     namespace: str = Field(default="", pattern=r"^(/[a-zA-Z][a-zA-Z0-9_]*)*$")
     # Fractions of the speed and acceleration limits in the MoveIt configuration.
@@ -83,71 +71,8 @@ class ArmSettings(Contract):
     # "pipeline/planner", such as "pilz_industrial_motion_planner/LIN". Empty is MoveIt's default.
     planner: str = Field(default="", pattern=r"^([^/]+/[^/]*)?$")
     approach_planner: str = Field(default="", pattern=r"^([^/]+/[^/]*)?$")
-    ratings: list[Name] = Field(default_factory=list, max_length=16)
     gripper: Gripper | None = None
     stations: dict[Name, Station] = Field(min_length=1, max_length=64)
-
-    @model_validator(mode="after")
-    def reachable(self) -> Self:
-        if self.gripper and not any(s.approach for s in self.stations.values()):
-            raise ValueError("a gripper needs at least one station with an approach")
-        return self
-
-    def manifest(self) -> Manifest:
-        everywhere = list(self.stations)
-        workable = [name for name, s in self.stations.items() if s.approach is not None]
-        skills = [
-            _skill(
-                "move_to",
-                "Move to a station and stay there. At a station with an approach, stop at the "
-                "approach. MoveIt plans a path clear of the obstacles it knows about.",
-                self,
-                everywhere,
-            )
-        ]
-        if self.gripper:
-            skills += [
-                _skill(
-                    "pick",
-                    "Open the gripper at the approach, reach into the station, close the gripper "
-                    "and back out. Opening drops whatever the arm already holds. The result says "
-                    "whether the gripper stopped on something, which does not prove what it holds.",
-                    self,
-                    workable,
-                ),
-                _skill(
-                    "place",
-                    "Reach into the station, open the gripper and back out. This does not check "
-                    "that the arm held anything.",
-                    self,
-                    workable,
-                ),
-            ]
-        return Manifest(
-            id=self.id,
-            hardware=self.hardware,
-            policy="MoveIt 2",
-            ratings=self.ratings,
-            skills=skills,
-        )
-
-
-def _skill(name: str, description: str, arm: ArmSettings, stations: list[str]) -> Skill:
-    labels = "; ".join(f"{s}: {arm.stations[s].label}" for s in stations if arm.stations[s].label)
-    station = {"type": "string", "enum": stations}
-    if labels:
-        station["description"] = labels
-    return Skill(
-        name=name,
-        description=description,
-        params_schema={
-            "type": "object",
-            "properties": {"station": station},
-            "required": ["station"],
-            "additionalProperties": False,
-        },
-        zone_param="station",
-    )
 
 
 def read_group(urdf: str, srdf: str, group: str) -> tuple[dict[str, str], dict[str, Joints]]:
@@ -212,107 +137,47 @@ def resolve(
     }
 
 
-class _Stopped(Exception):
-    """The arm was asked to stop, and the action server confirmed that it ended the goal."""
-
-
 @dataclass
-class _Step:
-    doing: str
-    station: str
-    target: Joints | None = None
-    close: bool = False  # Between an approach and its station.
-    lost: bool = False  # Starts from an unknown place.
-    inside: bool = False  # Ends inside the station.
-    grip: float | None = None
+class _Arm(Arm):
+    at_station: ClassVar[float] = 0.05
+    on_approach: ClassVar[float] = 0.1
 
-
-@dataclass
-class _Arm:
-    settings: ArmSettings
-    manifest: Manifest
     mover: object = None
     gripper: object = None
     parameters: object = None
     urdf: str = ""
-    stations: dict[str, tuple[Joints, Joints | None]] | None = None
     # The group's joints with their URDF types. ``joints`` also has any others on the topic.
     types: dict[str, str] = field(default_factory=dict)
-    joints: Joints = field(default_factory=dict)
-    heard: float = -math.inf
     checked: bool = False  # The MoveIt that runs now has the settings read below.
-    waiting: str | None = None
-    busy: bool = False
-    # Stations the arm may be in, the one it reaches into, and where it was last left.
-    zones: set[str] = field(default_factory=set)
-    inside: str | None = None
-    lost: bool = False
-    parked: Joints | None = None
 
-    def position(self) -> Joints:
-        return {j: self.joints[j] for j in self.types}
+    def names(self):
+        return self.types
+
+    def arrived(self, joint: str) -> float:
+        return ARRIVED_SLIDING if self.types[joint] == "prismatic" else ARRIVED
 
     def gaps(self, start: Joints, end: Joints) -> Joints:
-        """From one position to another. Only a continuous joint may be whole turns away."""
-        gaps = {j: end[j] - start[j] for j in self.types}
+        """Only a continuous joint may be whole turns away."""
         return {
             j: math.remainder(gap, math.tau) if self.types[j] == "continuous" else gap
-            for j, gap in gaps.items()
+            for j, gap in super().gaps(start, end).items()
         }
 
-    def away(self, other: Joints) -> float:
-        """The largest joint difference."""
-        return max(map(abs, self.gaps(other, self.joints).values()))
 
-    def missed(self, target: Joints) -> str | None:
-        """The joint that is furthest from a target, if the arm has not arrived there."""
-        over = {
-            j: abs(gap)
-            for j, gap in self.gaps(target, self.joints).items()
-            if abs(gap) > (ARRIVED_SLIDING if self.types[j] == "prismatic" else ARRIVED)
-        }
-        worst = max(over, key=over.get, default=None)
-        return worst and f"{worst} is {over[worst]:.3f} from its target"
-
-    def station(self) -> str | None:
-        """The station that the arm is at, or at the approach of."""
-        for name, positions in self.stations.items():
-            if any(p is not None and self.away(p) <= AT_STATION for p in positions):
-                return name
-        return None
-
-    def reaching(self) -> str | None:
-        """The station that the arm reaches into, also when it stopped half way."""
-        near: dict[str, float] = {}
-        for name, (at, approach) in self.stations.items():
-            if approach is None or self.away(approach) <= AT_STATION < self.away(at):
-                continue
-            path, here = self.gaps(approach, at), self.gaps(approach, self.joints)
-            length = sum(step * step for step in path.values())
-            part = sum(here[j] * path[j] for j in path) / length if length else 0
-            part = min(1, max(0, part))
-            near[name] = self.away({j: approach[j] + part * path[j] for j in path})
-        nearest = min(near, key=near.get, default=None)
-        return nearest if nearest and near[nearest] <= ON_APPROACH else None
-
-
-class MoveItBackend:
+class MoveItBackend(StationBackend):
     name = "moveit"
+    still = 0.002
 
     def __init__(self, arms: list[ArmSettings]):
-        for what in ("id", "namespace"):
-            values = [getattr(a, what) for a in arms]
-            if len(set(values)) != len(values):
-                # One move_group runs one goal at a time, so two arms cannot share it.
-                raise ValueError(f"every arm needs its own {what}")
+        super().__init__([_Arm(a, a.manifest()) for a in arms])
+        if len({a.namespace for a in arms}) != len(arms):
+            # One move_group runs one goal at a time, so two arms cannot share it.
+            raise ValueError("every arm needs its own namespace")
         grippers = [a.gripper.action for a in arms if a.gripper]
         if len(set(grippers)) != len(grippers):
             raise ValueError(
                 "every arm needs its own gripper action. The namespace does not change it"
             )
-        if not arms:
-            raise ValueError("provide at least one arm")
-        self._arms = {a.id: _Arm(a, a.manifest()) for a in arms}
         self._loop = self._node = self._executor = self._thread = self._context = None
         self._tasks: list[asyncio.Task] = []
 
@@ -441,23 +306,6 @@ class MoveItBackend:
         if arm.types and arm.types.keys() <= positions.keys():
             arm.heard = asyncio.get_running_loop().time()
 
-    async def _tend(self, arm: _Arm) -> None:
-        """Keep a working arm online, and say what a missing one is waiting for."""
-        while True:
-            waiting = await self._waiting_for(arm)
-            if not waiting:
-                try:
-                    self._fleet.register(arm.manifest)
-                    self._report(arm)
-                except Exception as error:  # Such as a name that another backend already uses.
-                    waiting = str(error)
-            if waiting != arm.waiting:
-                arm.waiting = waiting
-                if waiting:
-                    _log.warning("%s is not ready: %s", arm.settings.id, waiting)
-                    self._fleet.emit("robot", f"{arm.settings.id} not ready · {waiting}")
-            await asyncio.sleep(HEARTBEAT_S)
-
     async def _waiting_for(self, arm: _Arm, *, again: bool = False) -> str | None:
         """What the arm lacks. ``again`` reads MoveIt's settings even if nothing seems to change."""
         ns = arm.settings.namespace
@@ -470,7 +318,7 @@ class MoveItBackend:
             if problem := await self._read(arm):
                 arm.checked = False
                 return problem
-        if asyncio.get_running_loop().time() - arm.heard > JOINTS_MAX_AGE_S:
+        if asyncio.get_running_loop().time() - arm.heard > stations.JOINTS_MAX_AGE_S:
             return f"no fresh joint positions on {ns}/joint_states"
         if arm.gripper is not None and not arm.gripper.server_is_ready():
             return f"no gripper at {arm.settings.gripper.action}"
@@ -487,7 +335,7 @@ class MoveItBackend:
                 if not srdf:
                     return f"{ns}/move_group has no robot_description_semantic parameter"
                 types, states = read_group(arm.urdf, srdf, arm.settings.group)
-                stations = resolve(arm.settings, types, states)
+                resolved = resolve(arm.settings, types, states)
                 await self._check_planners(arm)
         except TimeoutError:
             return f"no answer from {ns}/move_group"
@@ -495,9 +343,9 @@ class MoveItBackend:
             return str(error) if type(error) is ValueError else f"bad description: {error!r}"
         if types != arm.types:
             arm.heard = -math.inf
-        if stations != arm.stations:
+        if resolved != arm.stations:
             arm.parked = None
-        arm.types, arm.stations, arm.checked = types, stations, True
+        arm.types, arm.stations, arm.checked = types, resolved, True
         return None
 
     async def _check_planners(self, arm: _Arm) -> None:
@@ -532,89 +380,10 @@ class MoveItBackend:
         value = response.values[0]
         return value.string_value or list(value.string_array_value) or None
 
-    def _report(self, arm: _Arm) -> None:
-        if not arm.busy and (arm.parked is None or arm.away(arm.parked) > AT_STATION):
-            self._locate(arm)  # Just connected, or moved by somebody else.
-        self._fleet.observe(
-            arm.settings.id, joints=dict(arm.joints), occupied_zones=sorted(arm.zones)
-        )
+    async def _listen(self, arm: _Arm) -> None:
+        await asyncio.sleep(0.02)
 
-    def _locate(self, arm: _Arm) -> None:
-        """Find the arm among its stations. Away from all of them, it may be in any."""
-        arm.parked, arm.inside = arm.position(), arm.reaching()
-        arm.zones, arm.lost = set(arm.stations), arm.inside is None
-        self._settle(arm)
-
-    def _settle(self, arm: _Arm) -> None:
-        """An arm that stands still at a station holds only that one."""
-        if name := arm.station():
-            arm.zones, arm.lost = {name, arm.inside or name}, False
-
-    def _steps(self, arm: _Arm, skill: str, station: str) -> list[_Step]:
-        at, approach = arm.stations[station]
-        steps = []
-        if arm.inside:
-            out = arm.stations[arm.inside][1]
-            steps.append(_Step(f"Backing out of {arm.inside}", arm.inside, out, close=True))
-        steps.append(_Step(f"Moving to {station}", station, approach or at, lost=arm.lost))
-        if skill == "move_to":
-            return steps
-        reach = _Step(f"Reaching into {station}", station, at, close=True, inside=True)
-        leave = _Step(f"Backing out of {station}", station, approach, close=True)
-        settings = arm.settings
-        opened = _Step("Opening the gripper", station, grip=settings.gripper.open)
-        closed = _Step("Closing the gripper", station, grip=settings.gripper.closed)
-        if skill == "pick":
-            return [*steps, opened, reach, closed, leave]
-        return [*steps, reach, opened, leave]
-
-    async def execute(
-        self,
-        robot: str,
-        skill: str,
-        params: dict,
-        timeout_s: float,
-        feedback: Callable[[float, str], None],
-        cancel: asyncio.Event,
-    ) -> Result:
-        """Run one skill. The harness sets ``cancel`` at the deadline too."""
-        arm, station = self._arms[robot], params["station"]
-        # MoveIt can restart between two looks at it, so check the planners before every task.
-        if problem := arm.waiting or await self._waiting_for(arm, again=True):
-            return Result(success=False, summary=f"{robot} is not ready: {problem}")
-        self._report(arm)
-        data: dict = {}
-        arm.busy = True
-        arm.zones.add(station)
-        self._report(arm)
-        try:
-            steps = self._steps(arm, skill, station)
-            for index, step in enumerate(steps):
-                if cancel.is_set():
-                    raise _Stopped
-                feedback(index / len(steps), step.doing)
-                if step.target is None:
-                    problem = await self._grip(arm, step.grip, cancel, data)
-                else:
-                    problem = await self._move(arm, step, cancel)
-                if problem:
-                    self._settle(arm)
-                    summary = f"{step.doing} failed: {problem}. The arm is standing still"
-                    return Result(success=False, summary=summary, data=data)
-                # After backing out of another station, the arm still has to go to this one.
-                arm.zones, arm.lost = {step.station, station}, False
-        except _Stopped:
-            self._settle(arm)
-            return Result(success=False, summary="Stopped on request", data=data)
-        finally:
-            arm.busy = False
-            arm.parked = arm.position()
-            data["joints"] = {j: round(v, 4) for j, v in arm.parked.items()}
-            self._report(arm)
-        return Result(success=True, summary=_summary(skill, station, data), data=data)
-
-    async def _move(self, arm: _Arm, step: _Step, cancel: asyncio.Event) -> str | None:
-        """Move to a position. Return what went wrong, once the arm is measured to be still."""
+    async def _move(self, arm: _Arm, step: Step, cancel: asyncio.Event) -> str | None:
         if step.inside:
             arm.inside = step.station
         if arm.away(step.target) > ALREADY_THERE:
@@ -630,7 +399,7 @@ class MoveItBackend:
         arm.inside = step.station if step.inside else None
         return None
 
-    def _goal(self, arm: _Arm, step: _Step):
+    def _goal(self, arm: _Arm, step: Step):
         ros, settings = self._ros, arm.settings
         planner = settings.approach_planner if step.close else settings.planner
         speed = settings.approach_speed if step.close else settings.speed
@@ -695,7 +464,7 @@ class MoveItBackend:
         else:
             # Others report success when the fingers jam, but then the gripper has not opened.
             gap, stroke = abs(result.position - position), abs(position - settings.closed)
-            done = done and (result.reached_goal or gap <= OPENED * stroke)
+            done = done and (result.reached_goal or gap <= stations.OPENED * stroke)
         return None if done else "the gripper did not reach its position"
 
     async def _call(self, arm: _Arm, client, goal, cancel: asyncio.Event):
@@ -718,7 +487,7 @@ class MoveItBackend:
             await asyncio.wait((finished, stop), return_when=asyncio.FIRST_COMPLETED)
             if finished.done():
                 return finished.result()
-            deadline = asyncio.get_running_loop().time() + STOP_S
+            deadline = asyncio.get_running_loop().time() + stations.STOP_S
             # This also stops a goal that is accepted only after the deadline.
             accepted.add_done_callback(_cancel_goal)
             async with asyncio.timeout_at(deadline):
@@ -731,32 +500,9 @@ class MoveItBackend:
         finally:
             finished.cancel()
             stop.cancel()
-        raise _Stopped
-
-    async def _confirm_still(self, arm: _Arm, deadline: float | None = None) -> None:
-        """Wait until fresh joint readings stop changing. MoveIt's word is not enough."""
-        loop = asyncio.get_running_loop()
-        deadline = deadline or loop.time() + STOP_S
-        since, before = loop.time(), None
-        while loop.time() < deadline:
-            if arm.heard > since and (before is None or arm.heard - since >= STILL_S):
-                if before is not None and arm.away(before) <= STILL:
-                    return
-                since, before = arm.heard, arm.position()
-            await asyncio.sleep(0.02)
-        raise StopUnconfirmed(f"The joint readings do not show that {arm.settings.id} stopped")
+        raise Stopped
 
 
 def _cancel_goal(accepted: asyncio.Future) -> None:
     if not accepted.cancelled() and not accepted.exception() and accepted.result().accepted:
         accepted.result().cancel_goal_async()
-
-
-def _summary(skill: str, station: str, data: dict) -> str:
-    if skill == "move_to":
-        return f"At {station}"
-    if skill == "place":
-        return f"Opened the gripper at {station} and backed out"
-    stalled = data["gripper"]["stalled"]
-    found = "stopped on something" if stalled else "closed without meeting anything it could detect"
-    return f"Reached into {station}. The gripper {found}"

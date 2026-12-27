@@ -1,0 +1,24 @@
+{
+  "id": "arm_1",
+  "hardware": "SO-101",
+  "robot": { "type": "so101_follower", "port": "/dev/ttyACM0", "id": "my_follower_arm" },
+  "speed": 20,
+  "approach_speed": 10,
+  "gripper": { "open": 60, "closed": 5 },
+  "stations": {
+    "arm_1_home": {
+      "label": "Folded, clear of both trays",
+      "at": { "shoulder_pan": 0, "shoulder_lift": -90, "elbow_flex": 85, "wrist_flex": 70, "wrist_roll": 0 }
+    },
+    "tray_a": {
+      "label": "Parts arrive here",
+      "approach": { "shoulder_pan": -30, "shoulder_lift": -10, "elbow_flex": 20, "wrist_flex": 80, "wrist_roll": 0 },
+      "at": { "shoulder_pan": -30, "shoulder_lift": 15, "elbow_flex": 10, "wrist_flex": 65, "wrist_roll": 0 }
+    },
+    "tray_b": {
+      "label": "Finished parts",
+      "approach": { "shoulder_pan": 30, "shoulder_lift": -10, "elbow_flex": 20, "wrist_flex": 80, "wrist_roll": 0 },
+      "at": { "shoulder_pan": 30, "shoulder_lift": 15, "elbow_flex": 10, "wrist_flex": 65, "wrist_roll": 0 }
+    }
+  }
+}
