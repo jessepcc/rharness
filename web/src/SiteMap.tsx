@@ -14,8 +14,8 @@ function ZoneShape({ zone, state }: { zone: Zone & { rect: number[] }; state: Ru
   const holder = state.locks[zone.id];
   // Once the holder has arrived, its own marker says so.
   const awaited = holder && !state.robots.find((robot) => robot.id === holder)?.occupied_zones.includes(zone.id);
-  const lock = state.site.interlocks.find((item) => item.zone === zone.id);
-  const gates = (lock?.sensors ?? []).flatMap((id) => state.sensors.find((sensor) => sensor.id === id) ?? []);
+  const gateIds = [...new Set(state.site.interlocks.filter((item) => item.zone === zone.id).flatMap((item) => item.sensors))];
+  const gates = gateIds.flatMap((id) => state.sensors.find((sensor) => sensor.id === id) ?? []);
   const others = state.sensors.filter((sensor) =>
     sensor.zone === zone.id && sensor.kind === 'scalar' && !gates.some((gate) => gate.id === sensor.id));
   const shown = [...gates, ...others].slice(0, WATCHED);

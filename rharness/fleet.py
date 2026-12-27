@@ -26,7 +26,7 @@ from .contracts import (
     TaskRef,
 )
 from .sensors import Reading, SensorStore
-from .site import REOPEN, Interlock, Site
+from .site import Interlock, Site
 
 ACTIVE = {"running", "cancelling"}
 PENDING = ACTIVE | {"queued", "verifying"}
@@ -103,8 +103,12 @@ class _BackendFleetProxy:
     def install(self, site: Site, *, namespace: str = "default") -> None:
         self._fleet.install(site, namespace=f"b{self._index}:{namespace}")
 
-    def set_entities(self, entities: Iterable[Entity], *, namespace: str = "default") -> None:
-        self._fleet.set_entities(entities, namespace=f"b{self._index}:{namespace}")
+    def set_entities(
+        self, entities: Iterable[Entity], *, namespace: str = "default", baseline: bool = False
+    ) -> None:
+        self._fleet.set_entities(
+            entities, namespace=f"b{self._index}:{namespace}", baseline=baseline
+        )
 
     def __getattr__(self, name: str):
         """Everything not scoped above is shared, such as sensors, events and runs."""
@@ -313,7 +317,8 @@ class Fleet(Board):
         super().__init__()
         self.sensors = SensorStore()
         self.sites: dict[str, Site] = {}
-        self._tripped: set[tuple[str, str]] = set()
+        self._tripped: set[tuple[str, str, str]] = set()
+        self._lock_denials: list[tuple[Interlock, str]] = []
         self._denials: dict[str, str] = {}
         self._alarms: dict[str, bool] = {}
         if site is not None:
@@ -372,51 +377,69 @@ class Fleet(Board):
     def install(self, site: Site, *, namespace: str = "default") -> None:
         """Add or replace a site's sensors, zones, interlocks and paperwork."""
         site = Site.model_validate(site.model_dump())
+        old = self.sites.get(namespace)
         self.sensors.configure(site.sensors, owner=namespace)
         self.sites[namespace] = site
-        self.set_entities(site.entities, namespace=f"site:{namespace}")
-        self._tripped.clear()
-        self._alarms.clear()
-        self._denials = self._evaluate_interlocks()
+        self.set_entities(site.entities, namespace=f"site:{namespace}", baseline=True)
+        self._tripped = {key for key in self._tripped if key[0] != namespace}
+        for source in old.sensors if old else ():
+            self._alarms.pop(source.id, None)
+        for source in site.sensors:
+            self._alarms.pop(source.id, None)
+        self._lock_denials, self._denials = self._evaluate_interlocks()
         self.changed(world=True)
 
     @property
     def interlocks(self) -> list[Interlock]:
         return [lock for site in self.sites.values() for lock in site.interlocks]
 
-    def _evaluate_interlocks(self) -> dict[str, str]:
+    def _evaluate_interlocks(self) -> tuple[list[tuple[Interlock, str]], dict[str, str]]:
         """Why each interlocked zone currently refuses robots without an exempt rating."""
-        denials: dict[str, str] = {}
-        for lock in self.interlocks:
-            readings = [self.sensors.read(sensor) for sensor in lock.sensors]
-            known = [r for r in readings if r.value is not None]
-            key = (lock.zone, ",".join(lock.sensors))
-            limit = lock.below * REOPEN if key in self._tripped else lock.below
-            # An expired reading cannot open a zone, but a high one still keeps it shut. Otherwise
-            # waiting would clear a danger that nobody has measured again.
-            worst = max(known, key=lambda r: r.value, default=None)
-            if worst is not None and worst.value >= limit:
-                self._tripped.add(key)
-                name, value = worst.source.id, f"{worst.value:.0f} {worst.source.unit}"
-                denials[lock.zone] = (
-                    f"{name} reads {value}"
-                    if worst.status == "fresh"
-                    else f"{name} last read {value} and has expired, so it needs a new reading"
-                ) + f", limit {lock.below:g}, reopens below {lock.below * REOPEN:g}"
-            elif all(r.status != "fresh" for r in readings):
-                names = ", ".join(lock.sensors)
-                denials[lock.zone] = f"no fresh reading from {names}"
-            else:
-                self._tripped.discard(key)
-        return denials
+        entries: list[tuple[Interlock, str]] = []
+        grouped: dict[str, list[str]] = {}
+        for namespace, site in self.sites.items():
+            for lock in site.interlocks:
+                readings = [self.sensors.read(sensor) for sensor in lock.sensors]
+                known = [r for r in readings if r.value is not None]
+                key = (namespace, lock.zone, ",".join(lock.sensors))
+                reopen = lock.reopen_below()
+                limit = reopen if key in self._tripped else lock.below
+                # An expired reading cannot open a zone, but a high one still keeps it shut.
+                # Otherwise waiting would clear a danger that nobody has measured again.
+                worst = max(known, key=lambda r: r.value, default=None)
+                if worst is not None and worst.value >= limit:
+                    self._tripped.add(key)
+                    name = worst.source.id
+                    value = f"{worst.value:g} {worst.source.unit}".strip()
+                    tail = (
+                        f", limit {lock.below:g}, reopens below {reopen:g}"
+                        if reopen < lock.below
+                        else f", limit {lock.below:g}"
+                    )
+                    reason = (
+                        f"{name} reads {value}"
+                        if worst.status == "fresh"
+                        else f"{name} last read {value} and has expired, so it needs a new reading"
+                    ) + tail
+                    entries.append((lock, reason))
+                    grouped.setdefault(lock.zone, []).append(reason)
+                elif all(r.status != "fresh" for r in readings):
+                    names = ", ".join(lock.sensors)
+                    reason = f"no fresh reading from {names}"
+                    entries.append((lock, reason))
+                    grouped.setdefault(lock.zone, []).append(reason)
+                else:
+                    self._tripped.discard(key)
+        return entries, {zone: "; ".join(reasons) for zone, reasons in grouped.items()}
 
     def denied(self, robot: str) -> dict[str, str]:
         """Zones this robot may not enter now, with the reason for each."""
         ratings = set(self.robots[robot].manifest.ratings)
-        exempt = {lock.zone: lock.exempt for lock in self.interlocks}
-        return {
-            zone: reason for zone, reason in self._denials.items() if exempt[zone] not in ratings
-        }
+        reasons: dict[str, list[str]] = {}
+        for lock, reason in self._lock_denials:
+            if lock.exempt not in ratings:
+                reasons.setdefault(lock.zone, []).append(reason)
+        return {zone: "; ".join(parts) for zone, parts in reasons.items()}
 
     async def capture(self, robot: str, camera: str) -> bytes:
         """The newest frame: rendered now if the backend can, else the last one pushed."""
@@ -884,21 +907,23 @@ class Fleet(Board):
                 word = "alarm" if alarmed else "back to normal"
                 value = f"{reading.value:g} {source.unit}".strip()
                 self.emit("sensor", f"{source.id} {word} · {value}", wake=True)
-        denials = self._evaluate_interlocks()
+        lock_denials, denials = self._evaluate_interlocks()
         if denials.keys() != self._denials.keys():
             for zone in sorted(denials.keys() ^ self._denials.keys()):
                 state = f"closed: {denials[zone]}" if zone in denials else "open"
                 # No wake: a held task already woke the agent, and starts by itself on opening.
                 self.emit("interlock", f"{zone} entry {state}")
-        elif denials != self._denials:
+        elif denials != self._denials or lock_denials != self._lock_denials:
             self.changed()
-        self._denials = denials
+        self._lock_denials, self._denials = lock_denials, denials
 
     def clear_history(self) -> None:
         """Forget finished runs, for an operator starting over on a fresh scene."""
         if any(run.status == "running" for run in self.runs.values()):
             raise ValueError("Finish the current mission first")
         self.runs.clear()
+        self._entity_changes.clear()
+        self._entities_read = False
 
     def state(self) -> dict:
         """Everything the operator console shows."""

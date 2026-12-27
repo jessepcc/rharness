@@ -110,6 +110,89 @@ async def test_the_exempt_rating_passes_and_other_zones_are_unaffected(fleet):
     await fleet.backend.complete(ROVER)
 
 
+async def test_negative_and_zero_interlock_thresholds_keep_hysteresis_ordered(fleet):
+    fleet.install(
+        Site(
+            name="Cold room",
+            zones=[Zone(id="cold", label="Cold"), Zone(id="zero", label="Zero")],
+            sensors=[
+                SensorSource(id="temp_neg", label="Cold temp", unit="C"),
+                SensorSource(id="temp_zero", label="Zero temp", unit="C"),
+            ],
+            interlocks=[
+                Interlock(zone="cold", sensors=["temp_neg"], below=-10),
+                Interlock(zone="zero", sensors=["temp_zero"], below=0),
+            ],
+        ),
+        namespace="thermal",
+    )
+    for value, denied in ((-10.5, False), (-10.0, True), (-11.0, True), (-12.1, False)):
+        fleet.sensors.put("temp_neg", value)
+        await asyncio.sleep(0.12)
+        assert ("cold" in fleet.denied(ARM)) is denied, value
+    fleet.sensors.put("temp_zero", 0.0)
+    await asyncio.sleep(0.12)
+    reason = fleet.denied(ARM)["zero"]
+    assert "temp_zero reads 0 C, limit 0" in reason and "reopens below" not in reason
+    fleet.sensors.put("temp_zero", -0.1)
+    await asyncio.sleep(0.12)
+    assert "zero" not in fleet.denied(ARM)
+
+
+async def test_interlock_denials_format_decimal_and_unitless_readings(fleet):
+    fleet.install(
+        Site(
+            name="Pressure and index",
+            zones=[Zone(id="pzone", label="Pressure"), Zone(id="uzone", label="Unitless")],
+            sensors=[
+                SensorSource(id="bar_s", label="Line pressure", unit="bar"),
+                SensorSource(id="idx_s", label="Index"),
+            ],
+            interlocks=[
+                Interlock(zone="pzone", sensors=["bar_s"], below=0.4),
+                Interlock(zone="uzone", sensors=["idx_s"], below=1.5),
+            ],
+        ),
+        namespace="extra",
+    )
+    fleet.sensors.put("bar_s", 0.45)
+    fleet.sensors.put("idx_s", 1.75)
+    await asyncio.sleep(0.12)
+    assert "bar_s reads 0.45 bar, limit 0.4, reopens below 0.32" == fleet.denied(ARM)["pzone"]
+    assert "idx_s reads 1.75, limit 1.5, reopens below 1.2" == fleet.denied(ARM)["uzone"]
+
+
+async def test_multi_namespace_interlocks_enforce_exemptions_and_trips_independently(fleet):
+    fleet.register(MANIFESTS[ROVER].model_copy(update={"ratings": ["ex"]}))
+    site_b = Site(
+        name="Thermal overlay",
+        zones=[Zone(id="north", label="North")],
+        sensors=[SensorSource(id="temp", label="Temp", unit="C")],
+        interlocks=[Interlock(zone="north", sensors=["temp"], below=50)],
+    )
+    fleet.install(site_b, namespace="b")
+    fleet.sensors.put("gas", 30.0)
+    fleet.sensors.put("temp", 60.0)
+    await asyncio.sleep(0.12)
+    # Rated robot is exempt from gas, not from temp.
+    assert "temp reads 60 C" in fleet.denied(ROVER)["north"]
+    assert "gas reads" not in fleet.denied(ROVER)["north"]
+    # Unrated robot sees both reasons.
+    unrated = fleet.denied(ARM)["north"]
+    assert "gas reads 30 % LEL" in unrated and "temp reads 60 C" in unrated and "; " in unrated
+    # Clearing temp unblocks the rated robot while gas stays tripped for unrated robots.
+    fleet.sensors.put("temp", 20.0)
+    await asyncio.sleep(0.12)
+    assert fleet.denied(ROVER) == {}
+    assert "gas reads 30 % LEL" in fleet.denied(ARM)["north"]
+    # Reinstalling namespace b must not clear namespace config's tripped gas interlock.
+    fleet.install(site_b, namespace="b")
+    fleet.sensors.put("gas", 9.0)
+    fleet.sensors.put("temp", 20.0)
+    await asyncio.sleep(0.12)
+    assert "north" in fleet.denied(ARM)
+
+
 # Alarms
 
 

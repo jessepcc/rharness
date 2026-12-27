@@ -49,3 +49,25 @@ async def test_the_example_cart_stops_on_request(workshop):
     workshop.cancel(run.id)
     await settled(workshop, run)
     assert run.status == "cancelled" and not workshop.quarantine
+
+
+def test_package_versions_match():
+    import json
+    import re
+    import tomllib
+    from xml.etree import ElementTree
+
+    import rharness
+
+    root = Path(__file__).parents[1]
+    expected = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    assert rharness.__version__ == expected
+    assert json.loads((root / "web/package.json").read_text())["version"] == expected
+    for manifest in (
+        "ros2/src/rharness_demo/package.xml",
+        "ros2/src/rharness_interfaces/package.xml",
+    ):
+        assert ElementTree.parse(root / manifest).findtext("version") == expected
+    setup_py = (root / "ros2/src/rharness_demo/setup.py").read_text()
+    match = re.search(r'version="([^"]+)"', setup_py)
+    assert match is not None and match.group(1) == expected

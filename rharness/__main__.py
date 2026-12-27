@@ -5,6 +5,7 @@ from pathlib import Path
 
 import uvicorn
 
+from . import __version__
 from .api import create_app
 from .fleet import Fleet
 from .site import Site
@@ -59,6 +60,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         prog="rharness", description="Robot fleet harness: MCP endpoint and operator console"
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
         "--backend",
         action="append",

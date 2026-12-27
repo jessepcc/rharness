@@ -125,9 +125,18 @@ class Board:
     def entities(self) -> dict[str, Entity]:
         return {k: e for group in self._entity_groups.values() for k, e in group.items()}
 
-    def set_entities(self, entities: Iterable[Entity], *, namespace: str = "default") -> None:
+    def set_entities(
+        self, entities: Iterable[Entity], *, namespace: str = "default", baseline: bool = False
+    ) -> None:
         group = {e.id: e for e in (Entity.model_validate(e.model_dump()) for e in entities)}
         before = self._entity_groups.get(namespace)
+        if baseline:
+            for key in (before or {}).keys() | group.keys():
+                self._entity_changes.pop(key, None)
+            self._entity_groups[namespace] = group
+            if before != group:
+                self.changed(world=True)
+            return
         if before != group:
             if before:
                 self._note_changes(before, group)

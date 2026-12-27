@@ -35,7 +35,7 @@ Times and tool counts are medians over 12 sessions per row. The [trial CSV](agen
 
 Only agent plans appear here. The first three prompts formed the primary test. The last row is a separate follow-up. It added “Minimize total straight-line carry distance.” to the 38-word brief. The two longer prompts also specified that objective and supplied procedural guidance. This comparison cannot isolate an effect of prompt length.
 
-On seed `1530677540`, all three brief plans used Pad 3. That path measured 1.531 m between station centers. Pad 4 measured 1.459 m. Both delivered. The difference of 7.2 cm describes the route geometry. Joint travel, vertical lift, energy use and speed require separate measurements.
+On seed `1530677540`, all three brief plans used Pad 3 (1.531 m between station centers) instead of Pad 4 (1.459 m). Both routes delivered; the 7.2 cm difference measures straight-line route geometry only, while joint travel, vertical lift, energy use, and speed require separate measurements.
 
 | Seed | Direction | Blocked | Shortest pad | Distance (m) |
 | --- | --- | --- | --- | --- |

@@ -15,17 +15,17 @@ The [skill](../skills/rharness/SKILL.md) teaches the workflow. Claude Code and c
 
 | Tool | Use |
 | --- | --- |
-| `describe_site` | The fixed picture: goal, zones, sensors with units, entry rules, documents |
-| `list_robots` | Robots with their ratings, cameras and skill schemas |
-| `get_world_state` | The current picture: poses, readings, entities, closed zones, runs |
-| `read_sensor`, `get_snapshot` | One sensor's history, or an image |
+| `describe_site` | Static site configuration: goal, zones, sensors with units, entry interlocks, and documents |
+| `list_robots` | Robots with their ratings, cameras, and skill schemas |
+| `get_world_state` | Current runtime state: poses, readings, entities, closed zones, and recent runs |
+| `read_sensor`, `get_snapshot` | One sensor's recent history, or a camera image |
 | `validate_plan` | Check a task graph without running it |
 | `dispatch_plan`, `dispatch_skill` | Start work |
-| `wait_for_event` | Sleep until a result, alarm or fault, then get what changed: tasks, closed zones, sensors in alarm, and entity values such as valve positions |
-| `get_task_result` | What a robot measured, its checks and its photo |
+| `wait_for_event` | Wait until a result, alarm, interlock, or fault, then return what changed (tasks, closed zones, sensors in alarm, and changed entity values such as valve positions) |
+| `get_task_result` | Measured data, checks, and photo from one task |
 | `cancel` | Stop a task or a run |
 
-Nothing here plans. No tool names the leak, and the console marks the simulator's ground truth as hidden from agents.
+None of these tools plan or expose the leak location; the simulator's ground truth is shown only in the operator console.
 
 ## Measure an agent
 
@@ -33,15 +33,15 @@ Nothing here plans. No tool names the leak, and the console marks the simulator'
 .venv/bin/python -m benchmarks.run --agent claude --seeds 100-104
 ```
 
-`--agent` takes `claude`, `codex` or `agy` and uses the CLI you are signed in to, so this makes live model calls. Each incident gets a fresh server and an empty working folder, and the client may use only the harness tools. Results go to `benchmark-results/latest`.
+`--agent` accepts `claude`, `codex`, or `agy` and invokes the CLI you are signed in to, making live model calls. Each incident gets a fresh server and an empty working directory, and the client may use only the harness tools. Results are written to `benchmark-results/latest`.
 
 | Column | Meaning |
 | --- | --- |
-| `solved` | The leak is shut off, and every other consumer has at least 3 bar |
+| `solved` | The leak is isolated and every other consumer has at least 3 bar |
 | `isolated_at_s` | Simulated seconds from the agent's first call until the leak lost its supply |
 | `released_m3` | Gas released |
 | `exposure_s` | Seconds that a robot without the `ex` rating spent in gas |
-| `outage_s` | Consumer-seconds without supply, leaving out the leaking section |
+| `outage_s` | Consumer-seconds without supply, excluding the leaking section |
 | `tool_calls` | MCP calls |
 
-The simulation runs in real time by default, so a slow agent releases more gas. Without `--agent`, the scripted policy in [benchmarks/policy.py](../benchmarks/policy.py) runs instead.
+The simulation runs in real time by default, so a slower agent releases more gas. Without `--agent`, the scripted policy in [benchmarks/policy.py](../benchmarks/policy.py) runs instead.

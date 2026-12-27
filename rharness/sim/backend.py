@@ -125,7 +125,7 @@ class SimBackend:
         self._armed = False
         self._calls_before = self._fleet.tool_calls
         self._fleet.install(incident.site(self._scene.incident, self.speed), namespace=self.name)
-        self._publish(await self._run(self._advance, 1, set()), slow=True)
+        self._publish(await self._run(self._advance, 1, set()), slow=True, baseline=True)
 
     async def start(self, fleet: Fleet) -> None:
         self._fleet = fleet
@@ -240,7 +240,7 @@ class SimBackend:
             robot.stop()
             report.finished[name] = exc
 
-    def _publish(self, report: _Report, *, slow: bool) -> None:
+    def _publish(self, report: _Report, *, slow: bool, baseline: bool = False) -> None:
         from .incident import manifest
 
         fleet = self._fleet
@@ -252,7 +252,7 @@ class SimBackend:
         for sensor, value in report.readings if slow else tests:
             fleet.sensors.put(sensor, value)
         # Entities follow readings, so a check never sees a new valve with old pressure.
-        fleet.set_entities(report.entities, namespace=self.name)
+        fleet.set_entities(report.entities, namespace=self.name, baseline=baseline)
         self._mission = report.mission
         for robot, (progress, status) in report.progress.items():
             if call := self._calls.get(robot):

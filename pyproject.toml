@@ -5,15 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rharness"
 version = "0.2.0"
-description = "Let an AI agent run a fleet of robots and sensors: the agent plans, the harness validates, schedules, runs and verifies"
+description = "Robot fleet harness for AI agents: validates task graphs, arbitrates zones and sensor interlocks, and verifies outcomes over MCP"
 requires-python = ">=3.12"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-keywords = ["robotics", "multi-robot", "fleet", "agents", "mcp", "mujoco", "ros2"]
+keywords = ["robotics", "multi-robot", "fleet", "agents", "mcp", "mujoco", "ros2", "moveit", "lerobot"]
 classifiers = [
   "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
   "Intended Audience :: Science/Research",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.12",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
@@ -36,7 +40,11 @@ test = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "pytest-cov>=6,<8", "ruff>=0.14
 rharness = "rharness.__main__:main"
 
 [project.urls]
+Homepage = "https://github.com/jessepcc/rharness"
 Repository = "https://github.com/jessepcc/rharness"
+Documentation = "https://github.com/jessepcc/rharness/tree/main/docs"
+Issues = "https://github.com/jessepcc/rharness/issues"
+Changelog = "https://github.com/jessepcc/rharness/blob/main/CHANGELOG.md"
 
 [tool.setuptools]
 packages = ["rharness", "rharness.sim"]

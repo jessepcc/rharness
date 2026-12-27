@@ -39,7 +39,7 @@ def create_mcp(fleet: Fleet) -> FastMCP:
 
     @tool
     async def describe_site() -> dict[str, object]:
-        """The fixed picture: goal, zones, sensors with units, entry interlocks and documents."""
+        """Static site configuration: goal, zones, sensors, entry interlocks, and documents."""
         fleet.emit("tool", "describe_site")
         return fleet.describe_site()
 
@@ -51,7 +51,7 @@ def create_mcp(fleet: Fleet) -> FastMCP:
 
     @tool
     async def get_world_state() -> dict[str, object]:
-        """The current picture: robots, sensor values, entities, entry denials and recent runs."""
+        """Current runtime state: robots, sensor values, entities, entry denials, and recent runs."""
         fleet.emit("tool", "get_world_state")
         return fleet.world()
 

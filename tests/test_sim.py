@@ -161,10 +161,15 @@ async def test_a_new_incident_waits_for_the_running_plan(sim):
         await backend.new_incident(7)
     fleet.cancel(run.id)
     await settled(fleet, run, timeout_s=10)
+    await backend._run(backend._scene.observe_valve, 1, "scout_1")
+    await asyncio.sleep(0.4)
+    assert fleet.entity_changes()
     before = fleet.describe_site()["documents"]
     await backend.new_incident(7)
     assert backend.seed == 7 and not fleet.runs
     assert fleet.describe_site()["documents"] != before
+    assert fleet.entity_changes() == []
+    assert fleet.update(since=fleet.cursor)["entities"] == []
 
 
 @pytest.mark.parametrize(

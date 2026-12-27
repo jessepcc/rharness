@@ -1,8 +1,8 @@
 # Robot arms with MoveIt 2
 
-If your arm already runs under MoveIt 2, you need a settings file, not a driver. rharness turns the places that you name into skills. MoveIt plans the paths.
+Configure an arm that already runs MoveIt 2 with a JSON settings file instead of writing a custom driver. rharness turns named stations into skills, while MoveIt plans the paths.
 
-You need ROS 2 Jazzy, a MoveIt configuration that can already move your arm, and Node.js 22, npm and Make to build the console.
+Requirements: ROS 2 Jazzy, a MoveIt configuration that can already move your arm, and Node.js 22, npm, and Make to build the console.
 
 ## Try it with a simulated arm
 
@@ -34,65 +34,65 @@ Start from [examples/panda_arm.json](../examples/panda_arm.json).
 
 | Setting | Meaning |
 | --- | --- |
-| `id`, `hardware` | The name that agents use, and the model |
-| `group` | The MoveIt planning group that moves the arm |
-| `stations` | The places it works at. See below |
-| `gripper` | Its `GripperCommand` action, the `open` and `closed` positions in that action's units, and `max_effort`. Leave it out if there is no gripper |
-| `speed`, `approach_speed` | Fractions of the limits in your MoveIt configuration. Both are 0.1 unless you set them. The second applies between an approach and its station |
-| `planner`, `approach_planner` | `pipeline/planner`, such as `pilz_industrial_motion_planner/LIN` for a straight line. MoveIt's default unless you set them |
-| `planning_time_s` | The longest that MoveIt may plan, up to 2.5 s |
-| `namespace` | The ROS namespace of the arm's own MoveIt, such as `/left`. Every arm needs its own. It does not change the gripper's `action`, so write that one in full |
-| `ratings` | Certifications that exempt it from [entry rules](extensions.md#a-site) |
+| `id`, `hardware` | Name exposed to agents, and the arm model |
+| `group` | MoveIt planning group that moves the arm |
+| `stations` | Named working positions (see below) |
+| `gripper` | Its `GripperCommand` action, `open` and `closed` positions in that action's units, and `max_effort` (omit if there is no gripper) |
+| `speed`, `approach_speed` | Fractions of the limits in your MoveIt configuration (default `0.1`). `approach_speed` applies between an approach and its station |
+| `planner`, `approach_planner` | `pipeline/planner`, such as `pilz_industrial_motion_planner/LIN` for a straight line (MoveIt's default when omitted) |
+| `planning_time_s` | Maximum MoveIt planning time, up to `2.5` s |
+| `namespace` | ROS namespace of the arm's MoveIt instance, such as `/left`. Each arm requires its own. This does not prefix the gripper's `action`, so specify that path in full |
+| `ratings` | Certifications that exempt the arm from [entry interlocks](extensions.md#a-site) |
 
-A station has an `at` position and usually an `approach`, a safe position just outside it. The arm enters and leaves through the approach. Each position is one of MoveIt's named states, or a value for every joint in the group. To teach one, move the arm there and read its joints:
+A station has an `at` position and usually an `approach`, a safe position just outside it through which the arm enters and leaves. Each position is either a MoveIt named state or a map containing a value for every joint in the group. To record one, move the arm there and read its joints:
 
 ```sh
 ros2 topic echo --once /joint_states
 ```
 
-Station names are also zones, and only one robot may be in a zone. Give two arms the same name for a tray that they share, and different names for their home positions. A [site file](extensions.md#a-site) can add sensors and entry rules for the same names.
+Station names double as exclusive zones, so only one robot may occupy a station at a time. Give two arms the same station name for a shared tray, and distinct names for their home positions. A [site file](extensions.md#a-site) can attach sensors and entry interlocks to the same names.
 
-**Two arms can hit each other between stations.** A zone covers only the station, not the way there, and neither MoveIt knows where the other arm is. Place the arms so that their paths cannot cross, or add each arm to the other's planning scene.
+**Two arms can collide between stations.** Zones cover each station rather than the paths between them, and separate MoveIt instances do not know each other's arm positions. Position the arms so their paths cannot cross, or add each arm to the other's planning scene.
 
-Repeat `--arm` for more arms. To join them with other robots, add `--backend moveit --backend sim`, for example.
+Repeat `--arm` to attach multiple arms. To combine them with other backends, pass flags such as `--backend moveit --backend sim`.
 
 ## What the agent can do
 
-| Skill | The arm |
+| Skill | Behavior |
 | --- | --- |
-| `move_to` | Goes to a station's approach, or to the station itself if it has none |
-| `pick` | Opens the gripper at the approach, reaches in, closes the gripper and backs out |
-| `place` | Reaches in, opens the gripper and backs out |
+| `move_to` | Moves to a station's approach, or to `at` if no approach is defined |
+| `pick` | Opens the gripper at the approach, reaches into the station, closes the gripper, and backs out |
+| `place` | Reaches into the station, opens the gripper, and backs out |
 
-`pick` reports whether the gripper stopped on something. That does not prove what it holds, so let the agent check with a scale or a camera.
+`pick` reports whether the gripper stalled on an object. That does not prove what the arm holds, so verify with a scale or camera.
 
-## What is checked
+## Checks and safeguards
 
-- **Arrival.** Every joint must read within 0.01 rad of the target, or 5 mm for a sliding joint. A success report from MoveIt is not enough.
-- **A stop.** After a cancel or a failure, the joint readings must stop changing. If they do not within 3.5 s, the arm and its zones are locked until a person clears them.
-- **Where the arm is.** An arm that is at none of its stations, such as one moved by hand, holds all of them until its next move ends. It makes that move at the slower of its two speeds. If it stands between an approach and its station, it backs out first.
-- **An open gripper.** A gripper that jams before it opens fails the task, even if its controller reports success.
-- **An offline arm.** It keeps its zones, because it may still stand in them, until it reports again or a person releases them in the console.
-- **Collision checks.** Some MoveIt planners ignore obstacles, and rely on the `ValidateSolution` adapter to reject a bad path. An arm whose pipeline lacks it stays offline. This is checked again before every task.
+- **Arrival.** Every joint must read within 0.01 rad of its target (5 mm for a prismatic joint). MoveIt's success status alone is not accepted.
+- **Stop confirmation.** After a cancel or failure, joint readings must stop changing within 3.5 s; otherwise the arm and its zones are quarantined until an operator clears them.
+- **Initial localization.** An arm outside any defined station (such as one moved by hand) reserves all of its stations until its next move finishes, and performs that move at the slower of its two speeds. If it is positioned between an approach and its station, it backs out first.
+- **Gripper opening.** A gripper that jams before opening fails the task, even if its controller reports success.
+- **Offline arms.** An offline arm retains its zones because it may still occupy them, until it reconnects or an operator releases them in the console.
+- **Collision checking.** Some MoveIt planners ignore obstacles and rely on the `ValidateSolution` response adapter to reject colliding paths. An arm whose pipeline lacks it stays offline, and this requirement is re-checked before every task.
 
-MoveIt avoids only the obstacles in its planning scene, so add your table, walls and trays there. If rharness itself is killed, MoveIt finishes the move in progress. None of this replaces the arm's own force limits, a guard or an emergency stop. Start slowly, with an empty gripper.
+MoveIt avoids only the obstacles present in its planning scene, so include your table, walls, and trays there. If rharness is killed, MoveIt finishes the motion in progress. None of these checks replace hardware force limits, guarding, or an emergency stop. Start slowly with an empty gripper.
 
-## If the arm does not come online
+## Troubleshooting
 
-The terminal and the console's event log say what it is waiting for.
+Startup fails immediately if the settings file does not match the arm. After startup, the terminal and console event log report what the arm is waiting for:
 
-| Message | Do this |
+| Message | Action |
 | --- | --- |
-| `no MoveIt at …/move_action` | Start your MoveIt launch file. Check `namespace` and `ROS_DOMAIN_ID` |
-| `no robot description` | Run `robot_state_publisher`, which publishes it |
-| `no fresh joint positions` | Check that the arm's driver publishes `joint_states` with every joint of the group in one message |
+| `no MoveIt at …/move_action` | Start your MoveIt launch file and check `namespace` and `ROS_DOMAIN_ID` |
+| `no robot description` | Start `robot_state_publisher` so `/robot_description` is published |
+| `no fresh joint positions` | Confirm the driver publishes `joint_states` with every joint in the group in a single message |
 | `no gripper at …` | Check `action` against `ros2 action list` |
-| `does not check its paths for collisions` | Add the adapter it names to that pipeline's `response_adapters` in your MoveIt configuration |
-| `no value for …` | Give every position a value for each joint it names |
-| `already owned by another backend` | Another robot has the same `id`. Change one of them |
+| `does not check its paths for collisions` | Add the named adapter to that pipeline's `response_adapters` in your MoveIt configuration |
+| `no value for …` | Provide a value for every joint required by that station |
+| `already owned by another backend` | Another robot registered the same `id`; rename one of them |
 
-`MoveIt reported control failed` during a task means that the arm's controller is not running or did not follow the path.
+`MoveIt reported control failed` during a task means the arm's controller is not running or failed to track the trajectory.
 
-## Test
+## Tests
 
-`tests/test_moveit.py` needs no ROS. With the packages above, `python -m pytest tests/test_moveit_e2e.py` runs a simulated Panda under the real MoveIt: a transfer, cancels, obstacles and a lost MoveIt. It uses its own `ROS_DOMAIN_ID` on this computer only, so it cannot reach a real arm. It has not been run on a real arm.
+`tests/test_moveit.py` runs without ROS. With the packages listed above, `python -m pytest tests/test_moveit_e2e.py` exercises a simulated Panda under MoveIt (transfer, cancels, obstacles, and MoveIt restarts) on a localhost-only `ROS_DOMAIN_ID`; this connector has not been tested on a physical arm.

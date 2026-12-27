@@ -58,6 +58,8 @@ def main() -> int:
             raise RuntimeError("wheel is missing runtime library and font notices")
         if "rharness/web/dist/index.html" not in files:
             raise RuntimeError("wheel is missing the built operator console")
+        if cached := sorted(p for p in files if "__pycache__" in p or p.endswith(".pyc")):
+            raise RuntimeError(f"wheel contains bytecode cache files: {cached}")
 
     with tempfile.TemporaryDirectory(prefix="rharness-wheel-") as temp:
         root = Path(temp)
@@ -70,6 +72,11 @@ def main() -> int:
         )
         cli = venv / ("Scripts/rharness.exe" if os.name == "nt" else "bin/rharness")
         subprocess.run([str(cli), "--help"], cwd=root, check=True)
+        reported = subprocess.run(
+            [str(cli), "--version"], cwd=root, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        if reported != f"rharness {version}":
+            raise RuntimeError(f"expected 'rharness {version}', got {reported!r}")
 
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
