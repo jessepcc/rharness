@@ -22,6 +22,6 @@ Keep planning outside `rharness/`: nothing in the package should choose a goal, 
 - If you change robot motion or waiting behavior, run `python -m benchmarks.run --seeds 0-7`.
 - If you change the console, check it in a browser with a mission running.
 - Keep unit tests passing without a model account, ROS, or hardware.
-- State what you ran and what you could not run.
+- State what you ran and what you could not run. The Verify workflow does not run on pushes or pull requests; a maintainer starts it by hand.
 
 Do not commit credentials, client settings, or raw agent transcripts. Simulated test results do not establish safety on physical equipment.
