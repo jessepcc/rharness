@@ -138,7 +138,8 @@ class DemoNode(Node):
             message.header.stamp = stamp
             self._joint_pubs[robot].publish(message)
 
-    def set_entities(self, entities, *, namespace="default"):
+    def set_entities(self, entities, *, namespace="default", baseline=False):
+        # ROS carries whole states, not changes, so a baseline is published like any other.
         # The simulator reports readings before entities. Keep that order on the wire.
         if self._readings:
             self._readings_pub.publish(String(data=json.dumps(list(self._readings.values()))))
