@@ -1,5 +1,6 @@
 name: Verify
-on: [push, pull_request, workflow_dispatch]
+# Manual only. Four jobs, one on macOS, are too costly to run on every push.
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
